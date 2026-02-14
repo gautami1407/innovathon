@@ -6,12 +6,48 @@ import logging
 from datetime import datetime
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
+import cv2
+import numpy as np
+from streamlit_webrtc import webrtc_streamer, WebRtcMode, RTCConfiguration
+import av
+import threading
+import requests
+import hashlib
+import json
+import os
+import time
+import feedparser
+from bs4 import BeautifulSoup
+from urllib.parse import quote_plus
+from datetime import timedelta
 
 class AppConfig:
     GEMINI_API_KEY = "AIzaSyByjZO5nUCwcFGvMp4oWSMOHRan_kYxUBY"  # Replace with your API key
     GEMINI_MODEL = "gemini-2.5-flash"
     SUPPORTED_IMAGE_TYPES = ["jpg", "jpeg", "png"]
     MAX_IMAGE_SIZE = (800, 800)
+    
+    # Barcode & News Config
+    USDA_API_KEY = "NwTn1c91fQ0I0fKE9rBw0vP48cnesEUWE19hImjX"
+    CACHE_DIR = os.path.join(os.path.expanduser("~"), ".product_analyzer_cache")
+    ADDITIVES_CSV_PATH = r"C:\Users\DELL\Downloads\master_global_additives_regulatory_complete (1).csv"
+    RTC_CONFIGURATION = RTCConfiguration({"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]})
+    
+    FALLBACK_IMAGE = "https://images.unsplash.com/photo-1606787366850-de6330128bfc?w=800&q=80"
+    
+    SAFETY_KEYWORDS = [
+        "recall", "recalled", "contamination", "contaminated", "banned", "unsafe",
+        "warning", "alert", "fssai", "fda", "mislabel", "mislabeling",
+        "mislabelled", "health risk", "bacteria", "salmonella", "listeria",
+        "food poisoning", "violation", "failed test", "quality test"
+    ]
+    
+    FOOD_CONTEXT_KEYWORDS = [
+        "food", "noodles", "chocolate", "milk", "biscuit", "snack", "drink",
+        "beverage", "product", "brand", "pack", "fssai", "fda", "factory",
+        "consumer", "ingredient"
+    ]
 
     # Enhanced configuration
     NUTRITION_THRESHOLDS = {
@@ -39,6 +75,370 @@ class AppConfig:
         "Concerning": "Some potentially negative health effects",
         "Harmful": "Significant potentially negative health effects"
     }
+
+# ============================================================
+# NEWS & BARCODE HELPER FUNCTIONS
+# ============================================================
+
+def is_product_specific(entry, product_name):
+    text = ""
+    if hasattr(entry, "title"):
+        text += entry.title.lower()
+    if hasattr(entry, "summary"):
+        text += entry.summary.lower()
+    
+    product_name = product_name.lower().strip()
+    
+    if product_name not in text:
+        return False
+    
+    if not any(keyword in text for keyword in AppConfig.SAFETY_KEYWORDS):
+        return False
+        
+    if not any(keyword in text for keyword in AppConfig.FOOD_CONTEXT_KEYWORDS):
+        return False
+        
+    return True
+
+def parse_article_date(entry):
+    try:
+        if entry.published_parsed:
+            return datetime(*entry.published_parsed[:6])
+    except:
+        pass
+    return None
+
+def is_recent(entry, days=30):
+    date = parse_article_date(entry)
+    if not date:
+        return True
+    return date >= datetime.now() - timedelta(days=days)
+
+def extract_thumbnail(entry):
+    try:
+        if hasattr(entry, "media_content"):
+            return entry.media_content[0]["url"]
+    except:
+        pass
+    try:
+        if hasattr(entry, "media_thumbnail"):
+            return entry.media_thumbnail[0]["url"]
+    except:
+        pass
+    try:
+        if hasattr(entry, "summary"):
+            soup = BeautifulSoup(entry.summary, "html.parser")
+            img = soup.find("img")
+            if img:
+                return img.get("src")
+    except:
+        pass
+    return None
+
+@st.cache_data(ttl=3600)
+def extract_image_from_article(url):
+    try:
+        headers = {"User-Agent": "Mozilla/5.0"}
+        r = requests.get(url, headers=headers, timeout=5)
+        soup = BeautifulSoup(r.text, "html.parser")
+        og = soup.find("meta", property="og:image")
+        if og and og.get("content"):
+            return og["content"]
+        twitter = soup.find("meta", attrs={"name": "twitter:image"})
+        if twitter and twitter.get("content"):
+            return twitter["content"]
+    except:
+        pass
+    return None
+
+def resolve_image(entry, link):
+    img = extract_thumbnail(entry)
+    if img and img.startswith("http"):
+        return img
+    img = extract_image_from_article(link)
+    if img and img.startswith("http"):
+        return img
+    return AppConfig.FALLBACK_IMAGE
+
+def fetch_product_news(product_name, max_articles=5):
+    query = f'intitle:"{product_name}" ("recall" OR "contamination" OR "banned" OR "unsafe" OR "warning" OR "FSSAI" OR "FDA" OR "mislabel" OR "health risk")'
+    rss_url = (
+        "https://news.google.com/rss/search?"
+        f"q={quote_plus(query)}&hl=en-IN&gl=IN&ceid=IN:en"
+    )
+    feed = feedparser.parse(rss_url)
+    articles = []
+    seen = set()
+    
+    for entry in feed.entries:
+        link = entry.link
+        if link in seen: continue
+        if not is_recent(entry): continue
+        if not is_product_specific(entry, product_name): continue
+        
+        parts = entry.title.split(" - ")
+        source = parts[-1] if len(parts) > 1 else "News"
+        title = " - ".join(parts[:-1]) if len(parts) > 1 else entry.title
+        
+        article = {
+            "title": title.strip(),
+            "link": link.strip(),
+            "source": source.strip(),
+            "thumbnail": resolve_image(entry, link),
+            "date": parse_article_date(entry)
+        }
+        articles.append(article)
+        seen.add(link)
+        if len(articles) >= max_articles: break
+    return articles
+
+def format_date(date):
+    if not date: return "Recently"
+    diff = datetime.now() - date
+    if diff.days == 0: return "Today"
+    if diff.days == 1: return "Yesterday"
+    if diff.days < 7: return f"{diff.days} days ago"
+    if diff.days < 30: return f"{diff.days // 7} weeks ago"
+    return date.strftime("%b %d, %Y")
+
+# ============================================================
+# BARCODE SCANNER CLASSES
+# ============================================================
+
+class BarcodeScanner:
+    def __init__(self):
+        self.detector = cv2.barcode_BarcodeDetector()
+        self.lock = threading.Lock()
+        self.detected_barcode = None
+    
+    def process_frame(self, frame):
+        img = frame.to_ndarray(format="bgr24")
+        retval, decoded_info, decoded_type, points = self.detector.detectAndDecode(img)
+        if retval and decoded_info:
+            with self.lock:
+                self.detected_barcode = decoded_info[0]
+            if points is not None:
+                points = points.astype(int)
+                for i in range(len(points[0])):
+                    pt1 = tuple(points[0][i])
+                    pt2 = tuple(points[0][(i + 1) % len(points[0])])
+                    cv2.line(img, pt1, pt2, (0, 255, 0), 3)
+                cv2.putText(img, decoded_info[0], (50, 50), 
+                           cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+        return av.VideoFrame.from_ndarray(img, format="bgr24")
+    
+    def get_barcode(self):
+        with self.lock:
+            barcode = self.detected_barcode
+            self.detected_barcode = None
+            return barcode
+
+class OpenFoodFactsFetcher:
+    def __init__(self):
+        self.session = requests.Session()
+        self.session.headers.update({'User-Agent': 'AIFoodAnalyzer/1.0'})
+        self.base_url = "https://world.openfoodfacts.org/api/v0"
+    
+    def _get_cache_key(self, barcode):
+        return hashlib.md5(f"off_{barcode}".encode()).hexdigest()
+    
+    def _load_cache(self, barcode):
+        os.makedirs(AppConfig.CACHE_DIR, exist_ok=True)
+        cache_file = os.path.join(AppConfig.CACHE_DIR, f"{self._get_cache_key(barcode)}.json")
+        if os.path.exists(cache_file):
+            try:
+                with open(cache_file, 'r') as f:
+                    data = json.load(f)
+                if time.time() - data.get('timestamp', 0) < 86400:
+                    return data.get('product')
+            except:
+                pass
+        return None
+    
+    def _save_cache(self, barcode, product):
+        os.makedirs(AppConfig.CACHE_DIR, exist_ok=True)
+        cache_file = os.path.join(AppConfig.CACHE_DIR, f"{self._get_cache_key(barcode)}.json")
+        try:
+            with open(cache_file, 'w') as f:
+                json.dump({'product': product, 'timestamp': time.time()}, f)
+        except:
+            pass
+    
+    @st.cache_data(ttl=86400)
+    def fetch_product(_self, barcode):
+        cached = _self._load_cache(barcode)
+        if cached: return cached
+        
+        try:
+            url = f"{_self.base_url}/product/{barcode}.json"
+            response = _self.session.get(url, timeout=10)
+            response.raise_for_status()
+            data = response.json()
+            
+            if data.get("status") == 1:
+                product_data = data["product"]
+                result = {
+                    "barcode": barcode,
+                    "name": product_data.get("product_name", "Unknown Product"),
+                    "brand": product_data.get("brands", "Unknown Brand"),
+                    "category": product_data.get("categories", "Unknown"),
+                    "image": product_data.get("image_url"),
+                    "ingredients": product_data.get("ingredients_text", "Not available"),
+                    "ingredients_list": [i.get("text", "") for i in product_data.get("ingredients", [])],
+                    "nutrients": product_data.get("nutriments", {}),
+                    "nutri_score": product_data.get("nutrition_grades", "").upper(),
+                    "nova_group": product_data.get("nova_group"),
+                    "ecoscore": product_data.get("ecoscore_grade", "").upper(),
+                    "allergens": [a.replace("en:", "").replace("-", " ").title() for a in product_data.get("allergens_tags", [])],
+                    "additives": [a.replace("en:", "").upper() for a in product_data.get("additives_tags", [])],
+                    "labels": product_data.get("labels", ""),
+                    "packaging": product_data.get("packaging", ""),
+                    "origin": product_data.get("countries", "Unknown")
+                }
+                _self._save_cache(barcode, result)
+                return result
+        except Exception as e:
+            st.error(f"OpenFoodFacts Error: {str(e)}")
+        return None
+    
+    @st.cache_data(ttl=86400)
+    def search_by_name(_self, name):
+        try:
+            url = f"{_self.base_url}/../cgi/search.pl"
+            params = {"search_terms": name, "json": 1, "page_size": 10}
+            response = _self.session.get(url, params=params, timeout=10)
+            data = response.json()
+            return data.get("products", [])[:5]
+        except:
+            return []
+
+class USDAFetcher:
+    def __init__(self):
+        self.session = requests.Session()
+        self.base_url = "https://api.nal.usda.gov/fdc/v1"
+    
+    @st.cache_data(ttl=86400)
+    def fetch_nutrition(_self, product_name):
+        try:
+            url = f"{_self.base_url}/foods/search"
+            params = {
+                "api_key": AppConfig.USDA_API_KEY,
+                "query": product_name,
+                "pageSize": 1
+            }
+            response = _self.session.get(url, params=params, timeout=10)
+            data = response.json()
+            
+            if data.get("foods"):
+                food = data["foods"][0]
+                nutrients = {}
+                for nutrient in food.get("foodNutrients", []):
+                    name = nutrient.get("nutrientName", "")
+                    value = nutrient.get("value", 0)
+                    unit = nutrient.get("unitName", "")
+                    if "Energy" in name and "KCAL" in unit.upper():
+                        nutrients["energy-kcal_100g"] = value
+                    elif "Protein" in name:
+                        nutrients["proteins_100g"] = value
+                    elif "Carbohydrate" in name:
+                        nutrients["carbohydrates_100g"] = value
+                    elif "Total lipid" in name or "Fat" in name:
+                        nutrients["fat_100g"] = value
+                    elif "Sugars" in name:
+                        nutrients["sugars_100g"] = value
+                    elif "Fiber" in name:
+                        nutrients["fiber_100g"] = value
+                    elif "Sodium" in name:
+                        nutrients["salt_100g"] = value / 1000 * 2.5
+                return nutrients
+        except Exception as e:
+            st.warning(f"USDA API unavailable: {str(e)}")
+        return {}
+
+class AdditiveAnalyzer:
+    def __init__(self):
+        self.additives_db = self._load_additives_database()
+    
+    def _load_additives_database(self):
+        if os.path.exists(AppConfig.ADDITIVES_CSV_PATH):
+            try:
+                df = pd.read_csv(AppConfig.ADDITIVES_CSV_PATH)
+                return df
+            except:
+                pass
+        
+        sample_data = {
+            'additive_code': ['E102', 'E110', 'E120', 'E124', 'E127', 'E129', 'E951', 'E621', 'E320', 'E321'],
+            'additive_name': ['Tartrazine', 'Sunset Yellow', 'Cochineal', 'Ponceau 4R', 'Erythrosine', 
+                             'Allura Red', 'Aspartame', 'MSG', 'BHA', 'BHT'],
+            'risk_level': ['High', 'High', 'Medium', 'High', 'High', 'High', 'Medium', 'Medium', 'High', 'High'],
+            'banned_countries': [
+                'Norway,Austria', 'Norway', 'USA', 'Norway,USA', 'USA', 'EU(restricted)', 
+                'None', 'None', 'Japan', 'Japan,EU(restricted)'
+            ],
+            'health_effects': [
+                'Hyperactivity,Allergies', 'Hyperactivity,Allergies', 'Allergic reactions',
+                'Hyperactivity,Cancer concerns', 'Thyroid issues', 'Hyperactivity',
+                'Headaches,Allergies', 'Headaches,Allergies', 'Carcinogen potential', 'Carcinogen potential'
+            ]
+        }
+        return pd.DataFrame(sample_data)
+    
+    def analyze(self, additives_list):
+        if not additives_list or self.additives_db is None:
+            return []
+        
+        results = []
+        for additive in additives_list:
+            additive_clean = additive.strip().upper()
+            match = self.additives_db[
+                self.additives_db['additive_code'].str.upper() == additive_clean
+            ]
+            
+            if not match.empty:
+                row = match.iloc[0]
+                results.append({
+                    'code': row['additive_code'],
+                    'name': row['additive_name'],
+                    'risk_level': row['risk_level'],
+                    'banned_countries': row['banned_countries'].split(',') if pd.notna(row['banned_countries']) else [],
+                    'health_effects': row['health_effects'].split(',') if pd.notna(row['health_effects']) else []
+                })
+            else:
+                results.append({
+                    'code': additive_clean,
+                    'name': 'Unknown',
+                    'risk_level': 'Unknown',
+                    'banned_countries': [],
+                    'health_effects': []
+                })
+        return results
+
+class HealthScorer:
+    def calculate_score(self, nutrients):
+        if not nutrients: return 50
+        score = 100
+        sugar = nutrients.get('sugars_100g', 0)
+        if sugar > 15: score -= min(30, (sugar - 15) * 2)
+        fat = nutrients.get('fat_100g', 0)
+        if fat > 20: score -= min(20, (fat - 20) * 1.5)
+        saturated_fat = nutrients.get('saturated-fat_100g', 0)
+        if saturated_fat > 5: score -= min(15, (saturated_fat - 5) * 2)
+        salt = nutrients.get('salt_100g', 0)
+        if salt > 1.5: score -= min(20, (salt - 1.5) * 10)
+        protein = nutrients.get('proteins_100g', 0)
+        score += min(15, protein * 0.5)
+        fiber = nutrients.get('fiber_100g', 0)
+        score += min(10, fiber * 1.5)
+        return max(0, min(100, score))
+    
+    def get_grade(self, score):
+        if score >= 80: return "A", "#38a169"
+        elif score >= 60: return "B", "#85bb2f"
+        elif score >= 40: return "C", "#f59e0b"
+        elif score >= 20: return "D", "#ee8100"
+        else: return "E", "#e53e3e"
+
 
 
 def setup_logging():
@@ -93,6 +493,14 @@ class FoodLabelAnalyzerApp:
             st.session_state.trends = []  # Add tracking for historical analyses
         if 'warnings' not in st.session_state:
             st.session_state.warnings = []  # Add warnings about food
+        
+        # Barcode & News State
+        if 'product' not in st.session_state:
+            st.session_state.product = None
+        if 'history' not in st.session_state:
+            st.session_state.history = []
+        if 'scanned_barcode' not in st.session_state:
+            st.session_state.scanned_barcode = None
 
     def render_sidebar(self):
         with st.sidebar:
@@ -1073,6 +1481,165 @@ class FoodLabelAnalyzerApp:
             self.logger.error(f"Report generation error: {e}")
             return "Error generating nutrition report."
 
+    def render_barcode_section(self):
+        st.header("🔍 Scan Product Code")
+        
+        # Initialize fetchers
+        off_fetcher = OpenFoodFactsFetcher()
+        usda_fetcher = USDAFetcher()
+        additive_analyzer = AdditiveAnalyzer()
+        health_scorer = HealthScorer()
+        
+        tab1, tab2 = st.tabs(["📷 Camera Scanner", "🔎 Manual Search"])
+        
+        with tab1:
+            st.markdown("### Real-Time Barcode Scanner")
+            st.markdown("Position barcode in front of camera")
+            
+            # Camera Scanner logic
+            scanner = BarcodeScanner()
+            class VideoProcessor:
+                def recv(self, frame):
+                    return scanner.process_frame(frame)
+            
+            ctx = webrtc_streamer(
+                key="barcode_scanner",
+                mode=WebRtcMode.SENDRECV,
+                rtc_configuration=AppConfig.RTC_CONFIGURATION,
+                video_processor_factory=VideoProcessor,
+                media_stream_constraints={"video": True, "audio": False},
+                async_processing=True,
+            )
+            
+            detected = scanner.get_barcode()
+            if detected:
+                st.session_state.scanned_barcode = detected
+                st.success(f"✅ Detected: {detected}")
+                st.rerun()
+            
+            if st.session_state.scanned_barcode:
+                barcode = st.session_state.scanned_barcode
+                st.session_state.scanned_barcode = None
+                
+                with st.spinner(f"Fetching product data for {barcode}..."):
+                    product = off_fetcher.fetch_product(barcode)
+                    if product:
+                        if not product.get('nutrients') or len(product.get('nutrients', {})) < 3:
+                            usda_nutrients = usda_fetcher.fetch_nutrition(product.get('name', ''))
+                            if usda_nutrients:
+                                product['nutrients'].update(usda_nutrients)
+                        
+                        st.session_state.product = product
+                        if product not in st.session_state.history:
+                            st.session_state.history.insert(0, product)
+                        st.rerun()
+                    else:
+                        st.error("Product not found in database")
+
+        with tab2:
+            col1, col2 = st.columns([4, 1])
+            with col1:
+                search_input = st.text_input("Enter barcode or product name", 
+                                            placeholder="e.g., 737628064502 or 'Coca Cola'",
+                                            key="search_input")
+            with col2:
+                search_btn = st.button("Search", type="primary", use_container_width=True)
+            
+            if search_btn and search_input:
+                with st.spinner("Searching..."):
+                    if search_input.isdigit():
+                        product = off_fetcher.fetch_product(search_input)
+                        if product:
+                            if not product.get('nutrients') or len(product.get('nutrients', {})) < 3:
+                                usda_nutrients = usda_fetcher.fetch_nutrition(product.get('name', ''))
+                                if usda_nutrients:
+                                    product['nutrients'].update(usda_nutrients)
+                            st.session_state.product = product
+                            st.rerun()
+                        else:
+                            st.error("Product not found")
+                    else:
+                        results = off_fetcher.search_by_name(search_input)
+                        if results:
+                            st.success(f"Found {len(results)} products")
+                            for idx, item in enumerate(results):
+                                c1, c2, c3 = st.columns([1, 5, 1])
+                                with c1:
+                                    if item.get("image_url"): st.image(item["image_url"], width=60)
+                                with c2:
+                                    st.markdown(f"**{item.get('product_name', 'Unknown')}**")
+                                    st.caption(f"{item.get('brands', 'Unknown')} • {item.get('code', 'N/A')}")
+                                with c3:
+                                    if st.button("Select", key=f"sel_{idx}"):
+                                        product = off_fetcher.fetch_product(item.get('code', ''))
+                                        if product:
+                                            st.session_state.product = product
+                                            st.rerun()
+        
+        # Display Product & News if available
+        if st.session_state.product:
+            product = st.session_state.product
+            
+            st.markdown("---")
+            st.subheader(f"Results for: {product.get('name', 'Unknown Product')}")
+            
+            # Reuse logic to display product details (simplified version of UIRenderer from barcode.py)
+            c1, c2 = st.columns([1, 2])
+            with c1:
+                if product.get("image"):
+                    st.image(product["image"], width=200)
+            with c2:
+                st.markdown(f"**Brand:** {product.get('brand', 'Unknown')}")
+                st.markdown(f"**Category:** {product.get('category', 'Unknown')}")
+                
+            # Health Score
+            score = health_scorer.calculate_score(product.get('nutrients', {}))
+            grade, color = health_scorer.get_grade(score)
+            st.markdown(f"### Health Score: <span style='color:{color}'>{score} ({grade})</span>", unsafe_allow_html=True)
+            
+            # Additives
+            additives = additive_analyzer.analyze(product.get('additives', []))
+            if additives:
+                st.markdown("### Additives Risk")
+                high_risk = [a for a in additives if a['risk_level'] == 'High']
+                if high_risk:
+                    st.error(f"⚠️ {len(high_risk)} High Risk Additives Found")
+                    for a in high_risk:
+                        st.markdown(f"- **{a['name']} ({a['code']})**: {a['health_effects']}")
+                else:
+                    st.success("No high risk additives found.")
+            
+            # --- SAFETY NEWS INTEGRATION ---
+            st.markdown("---")
+            st.header("📰 Safety Alerts & News")
+            
+            product_name_for_news = product.get('name', '')
+            # Try to get brand if name is generic
+            if len(product_name_for_news) < 4 and product.get('brand'):
+                product_name_for_news = product.get('brand')
+            
+            if product_name_for_news:
+                with st.spinner(f"Searching safety news for {product_name_for_news}..."):
+                    news_articles = fetch_product_news(product_name_for_news)
+                
+                if news_articles:
+                    st.warning(f"Found {len(news_articles)} safety alerts/news items!")
+                    for article in news_articles:
+                        with st.expander(f"{article['title']} ({article['source']})"):
+                            c_img, c_txt = st.columns([1, 3])
+                            with c_img:
+                                if article.get('thumbnail'):
+                                    st.image(article['thumbnail'], use_column_width=True)
+                            with c_txt:
+                                st.markdown(f"**Date:** {format_date(article['date'])}")
+                                st.markdown(f"[Read full article]({article['link']})")
+                else:
+                    st.info(f"No recent safety alerts found for '{product_name_for_news}'.")
+            else:
+                st.warning("Could not identify product name for news search.")
+            
+            # --- END SAFETY NEWS INTEGRATION ---
+
     def render_main_ui(self):
         """Render the main UI without st.set_page_config() call"""
         st.subheader("🥗 Smart Food Label Analyzer Pro")
@@ -1083,6 +1650,7 @@ class FoodLabelAnalyzerApp:
         # Create tabs for different sections
         tabs = st.tabs([
             "📸 Analyze Food",
+            "🔍 Scan Product",
             "📊 Track Trends",
             "📚 Learn",
             "💬 Chat History",
@@ -1093,15 +1661,18 @@ class FoodLabelAnalyzerApp:
             self.render_analysis_section()
 
         with tabs[1]:
-            self.render_trends_section()
+            self.render_barcode_section()
 
         with tabs[2]:
-            self.render_education_section()
+            self.render_trends_section()
 
         with tabs[3]:
-            self.render_chat_interface()
+            self.render_education_section()
 
         with tabs[4]:
+            self.render_chat_interface()
+
+        with tabs[5]:
             self.render_report_section()
 
         # Footer with app information

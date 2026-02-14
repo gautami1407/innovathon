@@ -5,10 +5,16 @@ import time
 
 app = Flask(__name__)
 
-LABEL_ANALYZER_PATH = r"C:\Users\DELL\Downloads\trikiya\6th sem project\6th sem project\final_labelpadega_project\project\finalanalyzerbot.py"
-BARCODE_ANALYZER_PATH = r"C:\Users\DELL\Downloads\trikiya\6th sem project\6th sem project\final_labelpadega_project\project\barcode.py"
-CHATBOT_PATH = r"C:\Users\DELL\Downloads\trikiya\6th sem project\6th sem project\final_labelpadega_project\project\chatbot.py"
-MEDICINE_ANALYZER_PATH = r"C:\Users\DELL\Downloads\trikiya\6th sem project\6th sem project\final_labelpadega_project\project\medicines.py"
+import os
+
+# Get absolute path to the project directory
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PAGES_DIR = os.path.join(BASE_DIR, "pages")
+
+LABEL_ANALYZER_PATH = os.path.join(PAGES_DIR, "finalanalyzerbot.py")
+BARCODE_ANALYZER_PATH = os.path.join(PAGES_DIR, "barcode.py")
+CHATBOT_PATH = os.path.join(PAGES_DIR, "chatbot.py")
+MEDICINE_ANALYZER_PATH = os.path.join(PAGES_DIR, "medicines.py")
 def start_streamlit(script_path):
     """Runs a Streamlit app and opens it in a browser."""
     subprocess.Popen(["streamlit", "run", script_path], shell=True)
@@ -52,4 +58,4 @@ def start_medicine():
     return redirect("http://localhost:8501")
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=True, use_reloader=False)

@@ -1,1687 +1,976 @@
 import streamlit as st
 import requests
 import google.generativeai as genai
-from datetime import datetime, timedelta
+from datetime import datetime
 import json
 import os
 import time
 import re
-from PIL import Image
+import hashlib
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from io import BytesIO
 import base64
-from streamlit_lottie import st_lottie
-import uuid
-import pycountry
-import hashlib
+import cv2
+import numpy as np
+from streamlit_webrtc import webrtc_streamer, WebRtcMode, RTCConfiguration
+import av
+import threading
 
-# API Keys
-GEMINI_API_KEY = "AIzaSyByjZO5nUCwcFGvMp4oWSMOHRan_kYxUBY"
+# ============================================================================
+# CONFIGURATION
+# ============================================================================
+
+GEMINI_API_KEY = "AIzaSyAeSOUPOB3JyVCqro_rXD5C5sgVo0ohC7Q"
 USDA_API_KEY = "NwTn1c91fQ0I0fKE9rBw0vP48cnesEUWE19hImjX"
 genai.configure(api_key=GEMINI_API_KEY)
 
-# Cache directory setup
-CACHE_DIR = os.path.join(os.path.expanduser("~"), ".product_checker_cache")
-if not os.path.exists(CACHE_DIR):
-    os.makedirs(CACHE_DIR)
+CACHE_DIR = os.path.join(os.path.expanduser("~"), ".product_analyzer_cache")
+os.makedirs(CACHE_DIR, exist_ok=True)
 
-# Global settings
+
+ADDITIVES_CSV_PATH = r"C:\Users\DELL\Downloads\master_global_additives_regulatory_complete (1).csv"
+
 st.set_page_config(
-    page_title="Product Health & Safety Analyzer",
+    page_title="AI Food Product Analyzer",
     page_icon="🔍",
     layout="wide",
     initial_sidebar_state="expanded"
 )
 
+RTC_CONFIGURATION = RTCConfiguration({"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]})
+
+
 
 def load_css():
     st.markdown("""
     <style>
-    .main-header {
-        font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
-        color: #2E7D32; /* Dark Green */
+    .main-title {
+        font-size: 2.8rem;
+        font-weight: 800;
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        margin-bottom: 0.5rem;
     }
-    .sub-header {
-        font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
-        color: #e8f5e9;
-    }
-    .highlight-box {
-        background-color: #f0f8ff;
-        padding: 15px;
-        border-radius: 10px;
-        border-left: 5px solid #388E3C; /* Green */
-        margin-bottom: 20px;
-    }
-    .danger-box {
-        background-color: #ffebee;
-        padding: 15px;
-        border-radius: 10px;
-        border-left: 5px solid #e53935;
-        margin-bottom: 20px;
-    }
-    .success-box {
-        background-color: #e8f5e9;
-        padding: 15px;
-        border-radius: 10px;
-        border-left: 5px solid #43a047;
-        margin-bottom: 20px;
-    }
-    .warning-box {
-        background-color: #fff8e1;
-        padding: 15px;
-        border-radius: 10px;
-        border-left: 5px solid #ffb300;
-        margin-bottom: 20px;
-    }
-    .metric-card {
-        background-color: white;
-        padding: 15px;
-        border-radius: 5px;
-        box-shadow: 0 2px 5px rgba(0,0,0,0.1);
-        text-align: center;
-    }
-    .metric-value {
-        font-size: 24px;
-        font-weight: bold;
-    }
-    .metric-label {
-        font-size: 14px;
+    .subtitle {
+        font-size: 1.2rem;
         color: #666;
+        margin-bottom: 2rem;
     }
-    .stTabs [data-baseweb="tab-list"] {
-        gap: 8px;
-    }
-    .stTabs [data-baseweb="tab"] {
-        height: 50px;
-        white-space: pre-wrap;
-        background-color: #E8F5E9; /* Light Green */
-        border-radius: 4px 4px 0px 0px;
-        gap: 1px;
-        padding-top: 10px;
-        padding-bottom: 10px;
-    }
-    .stTabs [aria-selected="true"] {
-        background-color: #388E3C; /* Green */
+    .product-card {
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        padding: 2rem;
+        border-radius: 15px;
         color: white;
+        margin-bottom: 2rem;
+        box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+    }
+    .metric-box {
+        background: white;
+        padding: 1.5rem;
+        border-radius: 12px;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+        text-align: center;
+        border-left: 5px solid #667eea;
+        transition: transform 0.2s;
+    }
+    .metric-box:hover {
+        transform: translateY(-5px);
+    }
+    .alert-danger {
+        background: #fee;
+        border-left: 5px solid #e53e3e;
+        padding: 1.2rem;
+        border-radius: 10px;
+        margin: 1rem 0;
+    }
+    .alert-success {
+        background: #e8f5e9;
+        border-left: 5px solid #38a169;
+        padding: 1.2rem;
+        border-radius: 10px;
+        margin: 1rem 0;
+    }
+    .alert-warning {
+        background: #fff8e1;
+        border-left: 5px solid #f59e0b;
+        padding: 1.2rem;
+        border-radius: 10px;
+        margin: 1rem 0;
+    }
+    .scanner-box {
+        background: #f7fafc;
+        padding: 2rem;
+        border-radius: 15px;
+        border: 3px dashed #667eea;
+        text-align: center;
+        margin: 1rem 0;
+    }
+    .chat-message {
+        padding: 1rem;
+        border-radius: 10px;
+        margin: 0.5rem 0;
+    }
+    .user-message {
+        background: #e3f2fd;
+        margin-left: 2rem;
+    }
+    .ai-message {
+        background: #f3e5f5;
+        margin-right: 2rem;
+    }
+    .ingredient-chip {
+        display: inline-block;
+        padding: 0.5rem 1rem;
+        margin: 0.25rem;
+        border-radius: 20px;
+        background: #e8f5e9;
+        color: #2e7d32;
+        font-size: 0.9rem;
+    }
+    .additive-danger {
+        background: #ffebee !important;
+        color: #c62828 !important;
+        font-weight: 600;
     }
     </style>
     """, unsafe_allow_html=True)
 
+# ============================================================================
+# BARCODE SCANNER CLASS
+# ============================================================================
+
+class BarcodeScanner:
+    def __init__(self):
+        self.detector = cv2.barcode_BarcodeDetector()
+        self.lock = threading.Lock()
+        self.detected_barcode = None
+    
+    def process_frame(self, frame):
+        img = frame.to_ndarray(format="bgr24")
+        
+        retval, decoded_info, decoded_type, points = self.detector.detectAndDecode(img)
+        
+        if retval and decoded_info:
+            with self.lock:
+                self.detected_barcode = decoded_info[0]
+            
+            if points is not None:
+                points = points.astype(int)
+                for i in range(len(points[0])):
+                    pt1 = tuple(points[0][i])
+                    pt2 = tuple(points[0][(i + 1) % len(points[0])])
+                    cv2.line(img, pt1, pt2, (0, 255, 0), 3)
+                
+                cv2.putText(img, decoded_info[0], (50, 50), 
+                           cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+        
+        return av.VideoFrame.from_ndarray(img, format="bgr24")
+    
+    def get_barcode(self):
+        with self.lock:
+            barcode = self.detected_barcode
+            self.detected_barcode = None
+            return barcode
 
 
-# Load a Lottie animation for the loading state
-def load_lottie(url: str):
-    r = requests.get(url)
-    if r.status_code != 200:
-        return None
-    return r.json()
 
-
-# Database class for product regulations
-class RegulationDatabase:
-    def __init__(self, cache_dir=CACHE_DIR):
-        self.cache_dir = cache_dir
-        self.banned_products_file = os.path.join(cache_dir, "banned_products.json")
-        self.recalls_file = os.path.join(cache_dir, "product_recalls.json")
-        self.initialize_database()
-
-    def check_banned_products(self, product_name):
-        banned_data = self.load_banned_products()
-        banned_products = []
-
-        for banned_product, data in banned_data["products"].items():
-            if product_name.lower() == banned_product.lower():
-                banned_products.append({
-                    "product": banned_product,
-                    "banned_in": data["banned_in"],
-                    "reason": data["reason"],
-                    "alternatives": data["alternatives"]
-                })
-
-        return banned_products
-
-    def check_food_packaging_compliance(self, ingredients, region):
-        compliance_issues = []
-
-        # Example logic: Check against banned ingredients
-        banned_data = self.load_banned_products()
-        for ingredient in ingredients.split(","):
-            ingredient = ingredient.strip().lower()
-            if ingredient in banned_data["ingredients"]:
-                compliance_issues.append(f"{ingredient} is banned in {region}.")
-
-        # Add more checks based on your specific regulations
-        # For example, you could check for specific packaging materials or labeling requirements
-
-        return {
-            "compliant": len(compliance_issues) == 0,
-            "issues": compliance_issues
-        }
-
-    def check_compliance(self, ingredients, region):
-        # Example implementation
-        # This method should check if the ingredients comply with regulations in the specified region
-        compliance_issues = []
-
-        # Example logic: Check against banned ingredients
-        banned_data = self.load_banned_products()
-        for ingredient in ingredients.split(","):
-            ingredient = ingredient.strip().lower()
-            if ingredient in banned_data["ingredients"]:
-                compliance_issues.append(f"{ingredient} is banned in {region}.")
-
-        return {
-            "compliant": len(compliance_issues) == 0,
-            "issues": compliance_issues
-        }
-
-    def initialize_database(self):
-        # Create sample banned products database if it doesn't exist
-        if not os.path.exists(self.banned_products_file):
-            sample_banned_products = {
-                "ingredients": {
-                    "Potassium Bromate": {
-                        "banned_in": ["European Union", "United Kingdom", "Canada", "Brazil", "China", "India"],
-                        "reason": "Potential carcinogen, linked to kidney and nervous system damage",
-                        "alternatives": ["Ascorbic acid", "Enzymes"]
-                    },
-                    "Brominated Vegetable Oil (BVO)": {
-                        "banned_in": ["European Union", "Japan", "India"],
-                        "reason": "Linked to thyroid problems and neurological development issues",
-                        "alternatives": ["Natural emulsifiers", "Hydrocolloids"]
-                    },
-                    "Azodicarbonamide": {
-                        "banned_in": ["European Union", "Australia", "United Kingdom", "Singapore"],
-                        "reason": "Linked to respiratory issues and allergies",
-                        "alternatives": ["Ascorbic acid", "Enzymes"]
-                    },
-                    "rBGH/rBST": {
-                        "banned_in": ["European Union", "Canada", "Australia", "New Zealand", "Japan", "Israel"],
-                        "reason": "Concerns about impacts on human health and animal welfare",
-                        "alternatives": ["Organic dairy products"]
-                    },
-                    "BHA/BHT": {
-                        "banned_in": ["Japan", "European Union (restricted)"],
-                        "reason": "Potential endocrine disruptors, possible carcinogens",
-                        "alternatives": ["Vitamin E", "Rosemary extract"]
-                    },
-                    "Tartrazine (Yellow #5)": {
-                        "banned_in": ["Norway", "Austria"],
-                        "reason": "Linked to hyperactivity in children, allergic reactions",
-                        "alternatives": ["Natural food colors", "Turmeric", "Saffron"]
-                    },
-                    "Olestra/Olean": {
-                        "banned_in": ["United Kingdom", "Canada"],
-                        "reason": "Causes digestive issues, inhibits nutrient absorption",
-                        "alternatives": ["Natural oils in moderation"]
-                    },
-                    "Sodium Cyclamate": {
-                        "banned_in": ["United States"],
-                        "reason": "Linked to cancer in animal studies",
-                        "alternatives": ["Stevia", "Monk fruit extract"]
-                    },
-                    "Formaldehyde": {
-                        "banned_in": ["European Union (in cosmetics)"],
-                        "reason": "Known carcinogen",
-                        "alternatives": ["Natural preservatives"]
-                    },
-                    "Paraben preservatives": {
-                        "banned_in": ["European Union (some types)"],
-                        "reason": "Hormone disruption concerns",
-                        "alternatives": ["Essential oils", "Grapefruit seed extract"]
-                    },
-                    "Titanium Dioxide (E171)": {
-                        "banned_in": ["European Union (as food additive)"],
-                        "reason": "Potential genotoxicity concerns",
-                        "alternatives": ["Natural whitening agents"]
-                    }
-                },
-                "products": {
-                    "Unpasteurized dairy products": {
-                        "banned_in": ["Australia", "Canada (for sale)", "Scotland"],
-                        "reason": "Risk of harmful bacteria including E. coli, Salmonella, and Listeria",
-                        "alternatives": "Pasteurized dairy products"
-                    },
-                    "Kinder Surprise Eggs (original)": {
-                        "banned_in": ["United States"],
-                        "reason": "Choking hazard due to non-food items inside food products",
-                        "alternatives": "Kinder Joy (compartmentalized version)"
-                    },
-                    "Sassafras oil": {
-                        "banned_in": ["United States", "European Union"],
-                        "reason": "Contains safrole, a carcinogen",
-                        "alternatives": "Artificial sassafras flavoring (safrole-free)"
-                    },
-                    "Shark fins": {
-                        "banned_in": ["Canada", "Taiwan", "United Arab Emirates"],
-                        "reason": "Unethical harvesting practices and species conservation",
-                        "alternatives": "Plant-based alternatives, cultivated seafood"
-                    }
-                }
-            }
-            with open(self.banned_products_file, 'w') as f:
-                json.dump(sample_banned_products, f, indent=4)
-
-        # Create sample product recalls database if it doesn't exist
-        if not os.path.exists(self.recalls_file):
-            sample_recalls = {
-                "recent_recalls": [
-                    {
-                        "product_name": "XYZ Organic Peanut Butter",
-                        "date": "2024-02-15",
-                        "reason": "Potential Salmonella contamination",
-                        "regions_affected": ["United States", "Canada"],
-                        "batch_numbers": ["PB202401", "PB202402", "PB202403"]
-                    },
-                    {
-                        "product_name": "ABC Infant Formula",
-                        "date": "2024-01-22",
-                        "reason": "Possible Cronobacter contamination",
-                        "regions_affected": ["United States"],
-                        "batch_numbers": ["IF24A123", "IF24A124"]
-                    },
-                    {
-                        "product_name": "Green Fields Spinach",
-                        "date": "2024-02-28",
-                        "reason": "Potential E. coli contamination",
-                        "regions_affected": ["United States", "Mexico"],
-                        "batch_numbers": ["GFS-2402-A", "GFS-2402-B"]
-                    }
-                ]
-            }
-            with open(self.recalls_file, 'w') as f:
-                json.dump(sample_recalls, f, indent=4)
-
-
-    def load_banned_products(self):
-        try:
-            with open(self.banned_products_file, 'r') as f:
-                return json.load(f)
-        except (json.JSONDecodeError, IOError):
-            return {"ingredients": {}, "products": {}}
-
-    def load_product_recalls(self):
-        try:
-            with open(self.recalls_file, 'r') as f:
-                return json.load(f)
-        except (json.JSONDecodeError, IOError):
-            return {"recent_recalls": []}
-
-    def check_against_banned_ingredients(self, ingredients_text):
-        if not ingredients_text or ingredients_text == "Not available":
-            return []
-
-        banned_data = self.load_banned_products()
-        found_issues = []
-
-        ingredients_text = ingredients_text.lower()
-        for ingredient, data in banned_data["ingredients"].items():
-            if ingredient.lower() in ingredients_text:
-                found_issues.append({
-                    "ingredient": ingredient,
-                    "banned_in": data["banned_in"],
-                    "reason": data["reason"],
-                    "alternatives": data["alternatives"]
-                })
-
-        return found_issues
-
-    def check_product_recalls(self, product_name, brand_name):
-        recalls = self.load_product_recalls()
-        matching_recalls = []
-
-        search_terms = [product_name.lower(), brand_name.lower()]
-
-        for recall in recalls["recent_recalls"]:
-            recall_name = recall["product_name"].lower()
-            if any(term in recall_name for term in search_terms):
-                matching_recalls.append(recall)
-
-        return matching_recalls
-
-
-class DataFetcher:
-    def __init__(self, cache_dir=CACHE_DIR):
-        self.cache_dir = cache_dir
+class OpenFoodFactsFetcher:
+    def __init__(self):
         self.session = requests.Session()
-        self.session.headers.update({
-            'User-Agent': 'ProductHealthSafetyAnalyzer/2.0',
-        })
-        self.retry_count = 3
-        self.retry_delay = 1  # seconds
-
-    def _get_cache_path(self, key, source):
-        # Use a hash of the key for filename safety
-        hashed_key = hashlib.md5(key.encode()).hexdigest()
-        return os.path.join(self.cache_dir, f"{source}_{hashed_key}.json")
-
-    def _load_from_cache(self, key, source, max_age=86400):
-        cache_path = self._get_cache_path(key, source)
-        if os.path.exists(cache_path):
+        self.session.headers.update({'User-Agent': 'AIFoodAnalyzer/1.0'})
+        self.base_url = "https://world.openfoodfacts.org/api/v0"
+    
+    def _get_cache_key(self, barcode):
+        return hashlib.md5(f"off_{barcode}".encode()).hexdigest()
+    
+    def _load_cache(self, barcode):
+        cache_file = os.path.join(CACHE_DIR, f"{self._get_cache_key(barcode)}.json")
+        if os.path.exists(cache_file):
             try:
-                with open(cache_path, 'r') as f:
-                    cached_data = json.load(f)
-                cache_time = cached_data.get('cache_time', 0)
-                current_time = time.time()
-                if current_time - cache_time <= max_age:
-                    return cached_data.get('data')
-            except (json.JSONDecodeError, IOError):
+                with open(cache_file, 'r') as f:
+                    data = json.load(f)
+                if time.time() - data.get('timestamp', 0) < 86400:
+                    return data.get('product')
+            except:
                 pass
         return None
-
-    def _save_to_cache(self, key, source, data):
-        cache_path = self._get_cache_path(key, source)
+    
+    def _save_cache(self, barcode, product):
+        cache_file = os.path.join(CACHE_DIR, f"{self._get_cache_key(barcode)}.json")
         try:
-            with open(cache_path, 'w') as f:
-                json.dump({
-                    'data': data,
-                    'cache_time': time.time()
-                }, f)
-        except IOError:
+            with open(cache_file, 'w') as f:
+                json.dump({'product': product, 'timestamp': time.time()}, f)
+        except:
             pass
-
-    def fetch_with_retries(self, url, params=None, headers=None):
-        for attempt in range(self.retry_count):
-            try:
-                response = self.session.get(url, params=params, headers=headers, timeout=10)
-                response.raise_for_status()
-                return response.json()
-            except (requests.RequestException, json.JSONDecodeError) as e:
-                if attempt < self.retry_count - 1:
-                    time.sleep(self.retry_delay * (attempt + 1))  # Exponential backoff
-                else:
-                    raise e
-
-    def fetch_from_open_food_facts(self, barcode):
-        cached_data = self._load_from_cache(barcode, 'off')
-        if cached_data:
-            return self._extract_off_data(cached_data)
-
+    
+    @st.cache_data(ttl=86400)
+    def fetch_product(_self, barcode):
+        cached = _self._load_cache(barcode)
+        if cached:
+            return cached
+        
         try:
-            url = f"https://world.openfoodfacts.org/api/v0/product/{barcode}.json"
-            data = self.fetch_with_retries(url)
+            url = f"{_self.base_url}/product/{barcode}.json"
+            response = _self.session.get(url, timeout=10)
+            response.raise_for_status()
+            data = response.json()
+            
             if data.get("status") == 1:
-                self._save_to_cache(barcode, 'off', data)
-                return self._extract_off_data(data)
-            else:
-                return None, None, None, None, None, None, None
+                product_data = data["product"]
+                
+                result = {
+                    "barcode": barcode,
+                    "name": product_data.get("product_name", "Unknown Product"),
+                    "brand": product_data.get("brands", "Unknown Brand"),
+                    "category": product_data.get("categories", "Unknown"),
+                    "image": product_data.get("image_url"),
+                    "ingredients": product_data.get("ingredients_text", "Not available"),
+                    "ingredients_list": [i.get("text", "") for i in product_data.get("ingredients", [])],
+                    "nutrients": product_data.get("nutriments", {}),
+                    "nutri_score": product_data.get("nutrition_grades", "").upper(),
+                    "nova_group": product_data.get("nova_group"),
+                    "ecoscore": product_data.get("ecoscore_grade", "").upper(),
+                    "allergens": [a.replace("en:", "").replace("-", " ").title() 
+                                 for a in product_data.get("allergens_tags", [])],
+                    "additives": [a.replace("en:", "").upper() 
+                                 for a in product_data.get("additives_tags", [])],
+                    "labels": product_data.get("labels", ""),
+                    "packaging": product_data.get("packaging", ""),
+                    "origin": product_data.get("countries", "Unknown")
+                }
+                
+                _self._save_cache(barcode, result)
+                return result
         except Exception as e:
-            st.error(f"Error fetching from Open Food Facts: {str(e)}")
-            return None, None, None, None, None, None, None
-
-    def _extract_off_data(self, data):
-        if data.get("status") == 1:
-            product = data.get("product", {})
-            product_name = product.get("product_name", "Unknown Product")
-            brand_name = product.get("brands", "Unknown Brand")
-            category = product.get("categories_tags", ["unknown"])[0].replace("en:", "") if product.get(
-                "categories_tags") else "Unknown"
-            origin = product.get("countries", "Unknown")
-            image_url = product.get("image_url")
-
-            # Extract allergens
-            allergens = product.get("allergens_tags", [])
-            allergens = [a.replace("en:", "") for a in allergens]
-
-            details = {
-                "ingredients": product.get("ingredients_text", "Not available"),
-                "ingredients_list": [i.get("text", "") for i in product.get("ingredients", [])],
-                "nutriments": product.get("nutriments", {}),
-                "nutrition_grades": product.get("nutrition_grades", ""),
-                "nova_group": product.get("nova_group", ""),
-                "ecoscore_grade": product.get("ecoscore_grade", ""),
-                "packaging": product.get("packaging", "Not specified"),
-                "manufacturing_places": product.get("manufacturing_places", "Not specified"),
-                "additives_tags": [a.replace("en:", "") for a in product.get("additives_tags", [])],
-                "labels": product.get("labels", ""),
-                "exp_date": product.get("expiration_date", ""),
-                "image_url": image_url,
-                "allergens": allergens,
-                "serving_size": product.get("serving_size", "Not specified"),
-                "stores": product.get("stores", "Not specified")
-            }
-            return product_name, brand_name, category.capitalize(), origin, details, image_url, allergens
-        return None, None, None, None, None, None, None
-
-    def fetch_from_usda(self, barcode):
-        cached_data = self._load_from_cache(barcode, 'usda')
-        if cached_data:
-            return self._extract_usda_data(cached_data)
-
+            st.error(f"OpenFoodFacts Error: {str(e)}")
+        
+        return None
+    
+    @st.cache_data(ttl=86400)
+    def search_by_name(_self, name):
         try:
-            search_url = f"https://api.nal.usda.gov/fdc/v1/foods/search"
+            url = f"{_self.base_url}/../cgi/search.pl"
+            params = {"search_terms": name, "json": 1, "page_size": 10}
+            response = _self.session.get(url, params=params, timeout=10)
+            data = response.json()
+            return data.get("products", [])[:5]
+        except:
+            return []
+
+
+
+class USDAFetcher:
+    def __init__(self):
+        self.session = requests.Session()
+        self.base_url = "https://api.nal.usda.gov/fdc/v1"
+    
+    @st.cache_data(ttl=86400)
+    def fetch_nutrition(_self, product_name):
+        try:
+            url = f"{_self.base_url}/foods/search"
             params = {
                 "api_key": USDA_API_KEY,
-                "query": barcode,
+                "query": product_name,
                 "pageSize": 1
             }
-            search_data = self.fetch_with_retries(search_url, params)
-            if not search_data.get("foods"):
-                return None, None, None, None, None, None, None
-            food = search_data["foods"][0]
-            food_id = food.get("fdcId")
-            detail_url = f"https://api.nal.usda.gov/fdc/v1/food/{food_id}"
-            params = {"api_key": USDA_API_KEY}
-            detail_data = self.fetch_with_retries(detail_url, params)
-            combined_data = {
-                "search_result": search_data,
-                "detail": detail_data
-            }
-            self._save_to_cache(barcode, 'usda', combined_data)
-            return self._extract_usda_data(combined_data)
+            response = _self.session.get(url, params=params, timeout=10)
+            data = response.json()
+            
+            if data.get("foods"):
+                food = data["foods"][0]
+                nutrients = {}
+                
+                for nutrient in food.get("foodNutrients", []):
+                    name = nutrient.get("nutrientName", "")
+                    value = nutrient.get("value", 0)
+                    unit = nutrient.get("unitName", "")
+                    
+                    if "Energy" in name and "KCAL" in unit.upper():
+                        nutrients["energy-kcal_100g"] = value
+                    elif "Protein" in name:
+                        nutrients["proteins_100g"] = value
+                    elif "Carbohydrate" in name:
+                        nutrients["carbohydrates_100g"] = value
+                    elif "Total lipid" in name or "Fat" in name:
+                        nutrients["fat_100g"] = value
+                    elif "Sugars" in name:
+                        nutrients["sugars_100g"] = value
+                    elif "Fiber" in name:
+                        nutrients["fiber_100g"] = value
+                    elif "Sodium" in name:
+                        nutrients["salt_100g"] = value / 1000 * 2.5
+                
+                return nutrients
         except Exception as e:
-            st.error(f"Error fetching from USDA: {str(e)}")
-            return None, None, None, None, None, None, None
+            st.warning(f"USDA API unavailable: {str(e)}")
+        
+        return {}
 
-    def _extract_usda_data(self, combined_data):
+# ============================================================================
+# ADDITIVE ANALYZER
+# ============================================================================
+
+class AdditiveAnalyzer:
+    def __init__(self):
+        self.additives_db = self._load_additives_database()
+    
+    def _load_additives_database(self):
+        if os.path.exists(ADDITIVES_CSV_PATH):
+            try:
+                df = pd.read_csv(ADDITIVES_CSV_PATH)
+                return df
+            except:
+                pass
+        
+        sample_data = {
+            'additive_code': ['E102', 'E110', 'E120', 'E124', 'E127', 'E129', 'E951', 'E621', 'E320', 'E321'],
+            'additive_name': ['Tartrazine', 'Sunset Yellow', 'Cochineal', 'Ponceau 4R', 'Erythrosine', 
+                             'Allura Red', 'Aspartame', 'MSG', 'BHA', 'BHT'],
+            'risk_level': ['High', 'High', 'Medium', 'High', 'High', 'High', 'Medium', 'Medium', 'High', 'High'],
+            'banned_countries': [
+                'Norway,Austria', 'Norway', 'USA', 'Norway,USA', 'USA', 'EU(restricted)', 
+                'None', 'None', 'Japan', 'Japan,EU(restricted)'
+            ],
+            'health_effects': [
+                'Hyperactivity,Allergies', 'Hyperactivity,Allergies', 'Allergic reactions',
+                'Hyperactivity,Cancer concerns', 'Thyroid issues', 'Hyperactivity',
+                'Headaches,Allergies', 'Headaches,Allergies', 'Carcinogen potential', 'Carcinogen potential'
+            ]
+        }
+        
+        df = pd.DataFrame(sample_data)
         try:
-            search_data = combined_data.get("search_result", {})
-            detail_data = combined_data.get("detail", {})
-            if not search_data.get("foods"):
-                return None, None, None, None, None, None, None
-            food = search_data["foods"][0]
-            product_name = food.get("description", "Unknown Product")
-            brand_name = food.get("brandOwner", "Unknown Brand")
-            category = food.get("foodCategory", "Unknown Category")
-            origin = detail_data.get("marketCountry", "Unknown")
-            allergens = []
-            if "allergens" in detail_data:
-                allergens = detail_data["allergens"].split(",")
-                allergens = [a.strip() for a in allergens]
-
-            # Extract ingredients
-            ingredients = detail_data.get("ingredients", "Not available")
-
-            # Process nutrients into a more digestible format
-            nutrients_display = {}
-            if "foodNutrients" in detail_data:
-                for nutrient in detail_data["foodNutrients"]:
-                    if "nutrientName" in nutrient and "value" in nutrient:
-                        nutrients_display[nutrient["nutrientName"]] = {
-                            "value": nutrient["value"],
-                            "unit": nutrient.get("unitName", "")
-                        }
-
-            details = {
-                "ingredients": ingredients,
-                "foodNutrients": detail_data.get("foodNutrients", []),
-                "nutrients_display": nutrients_display,
-                "ingredients_list": [],  # USDA doesn't provide a clean list like OFF
-                "serving_size": detail_data.get("servingSize", "Not specified"),
-                "serving_unit": detail_data.get("servingSizeUnit", ""),
-                "household_serving": detail_data.get("householdServingFullText", "Not specified"),
-                "data_type": detail_data.get("dataType", ""),
-                "publication_date": detail_data.get("publicationDate", "")
-            }
-
-            image_url = None  # USDA doesn't provide images
-            return product_name, brand_name, category, origin, details, image_url, allergens
-        except Exception as e:
-            st.error(f"Error processing USDA data: {str(e)}")
-            return None, None, None, None, None, None, None
-
-    def search_products_by_name(self, name):
-        """Search for products by name in Open Food Facts database"""
-        cached_data = self._load_from_cache(f"search_{name}", 'off')
-        if cached_data:
-            return cached_data
-
-        try:
-            url = "https://world.openfoodfacts.org/cgi/search.pl"
-            params = {
-                "search_terms": name,
-                "search_simple": 1,
-                "action": "process",
-                "json": 1,
-                "page_size": 10
-            }
-            response = self.fetch_with_retries(url, params)
-            if response and "products" in response:
-                self._save_to_cache(f"search_{name}", 'off', response["products"])
-                return response["products"]
+            df.to_csv(ADDITIVES_CSV_PATH, index=False)
+        except:
+            pass
+        
+        return df
+    
+    def analyze(self, additives_list):
+        if not additives_list or self.additives_db is None:
             return []
-        except Exception as e:
-            st.error(f"Error searching products: {str(e)}")
-            return []
+        
+        results = []
+        
+        for additive in additives_list:
+            additive_clean = additive.strip().upper()
+            
+            match = self.additives_db[
+                self.additives_db['additive_code'].str.upper() == additive_clean
+            ]
+            
+            if not match.empty:
+                row = match.iloc[0]
+                results.append({
+                    'code': row['additive_code'],
+                    'name': row['additive_name'],
+                    'risk_level': row['risk_level'],
+                    'banned_countries': row['banned_countries'].split(',') if pd.notna(row['banned_countries']) else [],
+                    'health_effects': row['health_effects'].split(',') if pd.notna(row['health_effects']) else []
+                })
+            else:
+                results.append({
+                    'code': additive_clean,
+                    'name': 'Unknown',
+                    'risk_level': 'Unknown',
+                    'banned_countries': [],
+                    'health_effects': []
+                })
+        
+        return results
 
+# ============================================================================
+# HEALTH SCORER
+# ============================================================================
+
+class HealthScorer:
+    def calculate_score(self, nutrients):
+        if not nutrients:
+            return 50
+        
+        score = 100
+        
+        sugar = nutrients.get('sugars_100g', 0)
+        if sugar > 15:
+            score -= min(30, (sugar - 15) * 2)
+        
+        fat = nutrients.get('fat_100g', 0)
+        if fat > 20:
+            score -= min(20, (fat - 20) * 1.5)
+        
+        saturated_fat = nutrients.get('saturated-fat_100g', 0)
+        if saturated_fat > 5:
+            score -= min(15, (saturated_fat - 5) * 2)
+        
+        salt = nutrients.get('salt_100g', 0)
+        if salt > 1.5:
+            score -= min(20, (salt - 1.5) * 10)
+        
+        protein = nutrients.get('proteins_100g', 0)
+        score += min(15, protein * 0.5)
+        
+        fiber = nutrients.get('fiber_100g', 0)
+        score += min(10, fiber * 1.5)
+        
+        return max(0, min(100, score))
+    
+    def get_grade(self, score):
+        if score >= 80:
+            return "A", "#38a169"
+        elif score >= 60:
+            return "B", "#85bb2f"
+        elif score >= 40:
+            return "C", "#f59e0b"
+        elif score >= 20:
+            return "D", "#ee8100"
+        else:
+            return "E", "#e53e3e"
+
+# ============================================================================
+# AI ANALYZER
+# ============================================================================
 
 class AIAnalyzer:
-    def __init__(self, api_key=GEMINI_API_KEY, cache_dir=CACHE_DIR):
-        self.api_key = api_key
-        self.cache_dir = cache_dir
-        genai.configure(api_key=self.api_key)
+    def __init__(self):
+        self.model = genai.GenerativeModel("gemini-1.5-flash")
+    
+    @st.cache_data(ttl=3600)
+    def analyze_health(_self, product_name, ingredients, nutrients, additives):
+        prompt = f"""As a food safety expert, analyze this product:
 
-    def _get_cache_path(self, analysis_type, product_name, brand_name):
-        safe_name = re.sub(r'[^\w]', '_', f"{product_name}_{brand_name}")
-        safe_name = hashlib.md5(safe_name.encode()).hexdigest()
-        return os.path.join(self.cache_dir, f"{analysis_type}_{safe_name}.json")
+Product: {product_name}
+Ingredients: {ingredients}
+Nutrients per 100g: {nutrients}
+Additives: {additives}
 
-    def _load_from_cache(self, analysis_type, product_name, brand_name, max_age=604800):
-        cache_path = self._get_cache_path(analysis_type, product_name, brand_name)
-        if os.path.exists(cache_path):
-            try:
-                with open(cache_path, 'r') as f:
-                    cached_data = json.load(f)
-                cache_time = cached_data.get('cache_time', 0)
-                current_time = time.time()
-                if current_time - cache_time <= max_age:
-                    return cached_data.get('data')
-            except (json.JSONDecodeError, IOError):
-                pass
-        return None
+Provide a comprehensive health analysis covering:
+1. Overall safety assessment (Safe/Caution/Avoid)
+2. Main health benefits (if any)
+3. Main health concerns (if any)
+4. Specific recommendations for:
+   - Children
+   - Pregnant women
+   - People with diabetes
+   - People with heart conditions
+5. Suggested healthier alternatives
 
-    def _save_to_cache(self, analysis_type, product_name, brand_name, data):
-        cache_path = self._get_cache_path(analysis_type, product_name, brand_name)
+Be specific, evidence-based, and balanced."""
+
         try:
-            with open(cache_path, 'w') as f:
-                json.dump({
-                    'data': data,
-                    'cache_time': time.time()
-                }, f)
-        except IOError:
-            pass
-
-    def check_certification(self, brand_name, product_name, certification_type, product_details=None):
-        cached_result = self._load_from_cache(f"{certification_type.lower()}_cert", product_name, brand_name)
-        if cached_result:
-            return cached_result
-
-        context = ""
-        if product_details:
-            if "ingredients" in product_details and product_details["ingredients"] != "Not available":
-                context += f"Product ingredients: {product_details['ingredients']}\n\n"
-
-            if "labels" in product_details and product_details["labels"]:
-                context += f"Product labels: {product_details['labels']}\n\n"
-
-        prompt = f"""
-            As a food safety expert, analyze the compliance of product "{product_name}" 
-            from brand "{brand_name}" with {certification_type} standards.
-
-            {context}
-
-            Consider:
-            1. If the product likely meets {certification_type} requirements
-            2. Common compliance issues with similar products
-            3. What consumers should know about {certification_type} certification
-            4. Recommendations for consumers concerned about {certification_type} compliance
-
-            Provide a detailed assessment with bullet points. Be honest about limitations in your analysis.
-        """
-        try:
-            model = genai.GenerativeModel("gemini-2.5-flash")
-            response = model.generate_content(prompt)
-            result = response.text if response else f"Unable to check {certification_type} certification."
-
-            self._save_to_cache(f"{certification_type.lower()}_cert", product_name, brand_name, result)
-            return result
+            response = _self.model.generate_content(prompt)
+            return response.text
         except Exception as e:
-            return f"Error checking {certification_type} certification: {str(e)}"
+            return f"AI analysis unavailable: {str(e)}"
+    
+    def chat(_self, question, product_context):
+        prompt = f"""You are a food safety expert. Answer this question about the product:
 
-    def analyze_product_health(self, product_name, brand_name, category, product_details):
-        cached_result = self._load_from_cache("health_analysis", product_name, brand_name)
-        if cached_result:
-            analysis = cached_result.get("analysis", "")
-            rating = cached_result.get("rating", 0)
-            nutrition_metrics = cached_result.get("nutrition_metrics", {})
-            return analysis, rating, nutrition_metrics
+Product Context:
+{json.dumps(product_context, indent=2)}
 
-        context = self._prepare_analysis_context(product_details)
-        prompt = (
-            f"Analyze the health aspects of product '{product_name}' from brand '{brand_name}' in category '{category}'.\n\n"
-            f"{context}\n\n"
-            f"Please provide:\n"
-            f"1. List the top 5 health factors about this product (good or concerning)\n"
-            f"2. Rate the product on a scale of 1-10 based on health considerations (where 10 is healthiest)\n"
-            f"3. Provide a detailed explanation of the rating\n"
-            f"4. List any potential health concerns for specific groups (children, elderly, pregnant women, people with health conditions)\n"
-            f"5. Suggest healthier alternatives if the product has nutrition concerns\n\n"
-            f"Also extract specific numeric values (as best you can estimate) for: calories_per_serving, sugar_content_g, saturated_fat_g, sodium_mg, protein_g, fiber_g, and additive_count.\n\n"
-            f"Format your response with clear headings and bullet points."
+User Question: {question}
+
+Provide a clear, helpful, and evidence-based answer."""
+
+        try:
+            response = _self.model.generate_content(prompt)
+            return response.text
+        except Exception as e:
+            return f"Unable to answer: {str(e)}"
+
+# ============================================================================
+# UI RENDERER
+# ============================================================================
+
+class UIRenderer:
+    @staticmethod
+    def render_scanner():
+        st.markdown("<div class='scanner-box'>", unsafe_allow_html=True)
+        st.markdown("### 📷 Real-Time Barcode Scanner")
+        st.markdown("Position barcode in front of camera")
+        
+        scanner = BarcodeScanner()
+        
+        class VideoProcessor:
+            def recv(self, frame):
+                return scanner.process_frame(frame)
+        
+        ctx = webrtc_streamer(
+            key="barcode_scanner",
+            mode=WebRtcMode.SENDRECV,
+            rtc_configuration=RTC_CONFIGURATION,
+            video_processor_factory=VideoProcessor,
+            media_stream_constraints={"video": True, "audio": False},
+            async_processing=True,
         )
-        try:
-            model = genai.GenerativeModel("gemini-1.5-flash")
-            response = model.generate_content(prompt)
-            response_text = response.text if response else "Unable to generate health analysis."
-            rating = self._extract_rating(response_text)
-
-            # Extract nutrition metrics
-            nutrition_metrics = self._extract_nutrition_metrics(response_text, product_details)
-
-            result = {
-                "analysis": response_text,
-                "rating": rating,
-                "nutrition_metrics": nutrition_metrics
-            }
-            self._save_to_cache("health_analysis", product_name, brand_name, result)
-            return response_text, rating, nutrition_metrics
-        except Exception as e:
-            return f"Error analyzing product health: {str(e)}", 0, {}
-
-    def analyze_environmental_impact(self, product_name, brand_name, product_details):
-        cached_result = self._load_from_cache("environmental_analysis", product_name, brand_name)
-        if cached_result:
-            return cached_result.get("analysis", ""), cached_result.get("rating", 0)
-
-        # Extract relevant environmental information
-        packaging = product_details.get("packaging", "Not specified")
-        ecoscore = product_details.get("ecoscore_grade", "")
-        manufacturing_places = product_details.get("manufacturing_places", "Not specified")
-        origin = product_details.get("origin", "Unknown")
-
-        prompt = (
-            f"Analyze the environmental impact of product '{product_name}' from brand '{brand_name}'.\n\n"
-            f"Product packaging: {packaging}\n"
-            f"Ecoscore grade: {ecoscore}\n"
-            f"Manufacturing places: {manufacturing_places}\n"
-            f"Origin: {origin}\n\n"
-            f"Please provide:\n"
-            f"1. Rate the product's environmental impact on a scale of 1-10 (where 10 is most environmentally friendly)\n"
-            f"2. Analyze packaging sustainability\n"
-            f"3. Consider carbon footprint from manufacturing and transportation\n"
-            f"4. Suggest more sustainable alternatives if applicable\n"
-            f"Format your response with clear headings and bullet points."
-        )
-
-        try:
-            model = genai.GenerativeModel("gemini-2.5-flash")
-            response = model.generate_content(prompt)
-            response_text = response.text if response else "Unable to generate environmental analysis."
-            rating = self._extract_rating(response_text)
-
-            result = {
-                "analysis": response_text,
-                "rating": rating
-            }
-            self._save_to_cache("environmental_analysis", product_name, brand_name, result)
-            return response_text, rating
-        except Exception as e:
-            return f"Error analyzing environmental impact: {str(e)}", 0
-
-    def analyze_allergen_risks(self, product_name, brand_name, allergens, ingredients):
-        cached_result = self._load_from_cache("allergen_analysis", product_name, brand_name)
-        if cached_result:
-            return cached_result
-
-        allergen_list = ", ".join(allergens) if allergens else "None listed"
-
-        prompt = (
-            f"Analyze the allergen risks for product '{product_name}' from brand '{brand_name}'.\n\n"
-            f"Listed allergens: {allergen_list}\n"
-            f"Ingredients: {ingredients}\n\n"
-            f"Please provide:\n"
-            f"1. Identify explicit allergens in the product\n"
-            f"2. Identify potential hidden allergens based on ingredients\n"
-            f"3. Assess cross-contamination risks that are common with this type of product\n"
-            f"4. Provide recommendations for consumers with specific allergies or sensitivities\n"
-            f"Format your response with clear headings and bullet points."
-        )
-
-        try:
-            model = genai.GenerativeModel()
-            response = model.generate_content(prompt)
-            response_text = response.text if response else "Unable to generate allergen analysis."
-
-            self._save_to_cache("allergen_analysis", product_name, brand_name, response_text)
-            return response_text
-        except Exception as e:
-            return f"Error analyzing allergen risks: {str(e)}"
-
-    def generate_healthier_recipes(self, product_name, category, ingredients):
-        cached_result = self._load_from_cache("healthier_recipes", product_name, category)
-        if cached_result:
-            return cached_result
-
-        prompt = (
-            f"Generate three healthier homemade alternatives or recipes related to '{product_name}' in the category '{category}'.\n\n"
-            f"Original ingredients: {ingredients}\n\n"
-            f"For each alternative, please provide:\n"
-            f"1. A name for the healthier alternative\n"
-            f"2. List of wholesome ingredients\n"
-            f"3. Brief preparation instructions\n"
-            f"4. Health benefits compared to the original product\n"
-            f"Format your response with clear headings and numbered recipes."
-        )
-
-        try:
-            model = genai.GenerativeModel("gemini-2.5-flash")
-            response = model.generate_content(prompt)
-            response_text = response.text if response else "Unable to generate healthier recipes."
-
-            self._save_to_cache("healthier_recipes", product_name, category, response_text)
-            return response_text
-        except Exception as e:
-            return f"Error generating healthier recipes: {str(e)}"
-
-    def _prepare_analysis_context(self, product_details):
-        context = ""
-        if product_details:
-            if "ingredients" in product_details and product_details["ingredients"] != "Not available":
-                context += f"Ingredients: {product_details['ingredients']}\n\n"
-
-            if "nutriments" in product_details and product_details["nutriments"]:
-                context += "Nutritional Information:\n"
-                nutrients = product_details["nutriments"]
-                for key, value in nutrients.items():
-                    if not key.endswith("_100g") and not key.endswith("_serving") and not key.endswith("_unit"):
-                        continue
-                    if isinstance(value, (int, float)):
-                        context += f"- {key}: {value}\n"
-
-            if "nutrition_grades" in product_details and product_details["nutrition_grades"]:
-                context += f"\nNutri-Score: {product_details['nutrition_grades'].upper()}\n"
-
-            if "nova_group" in product_details and product_details["nova_group"]:
-                context += f"NOVA Group (food processing): {product_details['nova_group']}\n"
-
-            if "additives_tags" in product_details and product_details["additives_tags"]:
-                context += f"\nAdditives: {', '.join(product_details['additives_tags'])}\n"
-
-        return context
-
-    def _extract_rating(self, text):
-        try:
-            rating_pattern = r'(?:rate|rating|score)[^\d]*(\d+(?:\.\d+)?)\s*(?:\/|\bof\b|\bout of\b)?\s*10'
-            matches = re.search(rating_pattern, text, re.IGNORECASE)
-            if matches:
-                rating = float(matches.group(1))
-                if 0 <= rating <= 10:
-                    return rating
-            return 5.0  # Default middle rating
-        except:
-            return 5.0
-
-    def _extract_nutrition_metrics(self, text, product_details):
-        metrics = {
-            "calories_per_serving": None,
-            "sugar_content_g": None,
-            "saturated_fat_g": None,
-            "sodium_mg": None,
-            "protein_g": None,
-            "fiber_g": None,
-            "additive_count": None
+        
+        detected = scanner.get_barcode()
+        if detected:
+            st.session_state.scanned_barcode = detected
+            st.success(f"✅ Detected: {detected}")
+            st.rerun()
+        
+        st.markdown("</div>", unsafe_allow_html=True)
+    
+    @staticmethod
+    def render_product_header(product):
+        st.markdown("<div class='product-card'>", unsafe_allow_html=True)
+        
+        col1, col2 = st.columns([1, 3])
+        
+        with col1:
+            if product.get("image"):
+                st.image(product["image"], width=200)
+            else:
+                st.image("https://via.placeholder.com/200x200?text=No+Image", width=200)
+        
+        with col2:
+            st.markdown(f"## {product.get('name', 'Unknown Product')}")
+            st.markdown(f"**Brand:** {product.get('brand', 'Unknown')}")
+            st.markdown(f"**Category:** {product.get('category', 'Unknown')}")
+            st.markdown(f"**Barcode:** {product.get('barcode', 'N/A')}")
+            
+            col_a, col_b, col_c = st.columns(3)
+            
+            with col_a:
+                nutri = product.get('nutri_score', '')
+                if nutri:
+                    colors = {'A': '#038141', 'B': '#85bb2f', 'C': '#fecb02', 'D': '#ee8100', 'E': '#e63e11'}
+                    color = colors.get(nutri, '#999')
+                    st.markdown(f"<div style='background:{color};color:white;padding:8px;border-radius:8px;text-align:center;font-weight:bold;'>Nutri-Score: {nutri}</div>", unsafe_allow_html=True)
+            
+            with col_b:
+                nova = product.get('nova_group')
+                if nova:
+                    colors = {1: '#038141', 2: '#85bb2f', 3: '#ee8100', 4: '#e63e11'}
+                    color = colors.get(nova, '#999')
+                    st.markdown(f"<div style='background:{color};color:white;padding:8px;border-radius:8px;text-align:center;font-weight:bold;'>NOVA: {nova}</div>", unsafe_allow_html=True)
+            
+            with col_c:
+                eco = product.get('ecoscore', '')
+                if eco:
+                    colors = {'A': '#038141', 'B': '#85bb2f', 'C': '#fecb02', 'D': '#ee8100', 'E': '#e63e11'}
+                    color = colors.get(eco, '#999')
+                    st.markdown(f"<div style='background:{color};color:white;padding:8px;border-radius:8px;text-align:center;font-weight:bold;'>Eco-Score: {eco}</div>", unsafe_allow_html=True)
+        
+        st.markdown("</div>", unsafe_allow_html=True)
+    
+    @staticmethod
+    def render_ingredients(product):
+        st.markdown("### 📋 Ingredients Analysis")
+        
+        ingredients = product.get("ingredients", "Not available")
+        
+        if ingredients != "Not available":
+            st.markdown("<div class='alert-success'>", unsafe_allow_html=True)
+            st.markdown(f"**Full Ingredient List:**")
+            st.write(ingredients)
+            st.markdown("</div>", unsafe_allow_html=True)
+            
+            ingredients_list = product.get("ingredients_list", [])
+            if ingredients_list:
+                st.markdown("**Individual Ingredients:**")
+                for ing in ingredients_list[:10]:
+                    st.markdown(f"<span class='ingredient-chip'>{ing}</span>", unsafe_allow_html=True)
+        else:
+            st.info("Ingredients information not available")
+    
+    @staticmethod
+    def render_nutrient_table(nutrients):
+        st.markdown("### 🥗 Nutritional Information (per 100g)")
+        
+        if not nutrients:
+            st.info("Nutritional data not available")
+            return
+        
+        nutrient_data = []
+        
+        nutrient_mapping = {
+            'energy-kcal_100g': ('Energy', 'kcal'),
+            'proteins_100g': ('Protein', 'g'),
+            'carbohydrates_100g': ('Carbohydrates', 'g'),
+            'sugars_100g': ('Sugars', 'g'),
+            'fat_100g': ('Fat', 'g'),
+            'saturated-fat_100g': ('Saturated Fat', 'g'),
+            'fiber_100g': ('Fiber', 'g'),
+            'salt_100g': ('Salt', 'g'),
+            'sodium_100g': ('Sodium', 'g')
         }
+        
+        for key, (label, unit) in nutrient_mapping.items():
+            if key in nutrients and nutrients[key] is not None:
+                nutrient_data.append({
+                    'Nutrient': label,
+                    'Amount': f"{nutrients[key]:.2f}",
+                    'Unit': unit
+                })
+        
+        if nutrient_data:
+            df = pd.DataFrame(nutrient_data)
+            st.dataframe(df, use_container_width=True, hide_index=True)
+            
+            fig = px.bar(df, x='Nutrient', y='Amount', 
+                        title='Nutritional Profile',
+                        color='Amount',
+                        color_continuous_scale='viridis')
+            fig.update_layout(showlegend=False, height=400)
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            st.info("No detailed nutritional data available")
+    
+    @staticmethod
+    def render_health_score(nutrients, scorer):
+        st.markdown("### ❤️ Health Score Engine")
+        
+        score = scorer.calculate_score(nutrients)
+        grade, color = scorer.get_grade(score)
+        
+        col1, col2, col3 = st.columns([1, 2, 1])
+        
+        with col2:
+            st.markdown(f"""
+            <div style='text-align:center;padding:3rem;background:{color}20;
+                       border-radius:20px;border:4px solid {color};'>
+                <h1 style='color:{color};margin:0;font-size:4rem;'>{score:.0f}</h1>
+                <p style='color:#666;margin:0.5rem 0;font-size:1.2rem;'>Health Score</p>
+                <h2 style='color:{color};margin:0;'>Grade {grade}</h2>
+            </div>
+            """, unsafe_allow_html=True)
+        
+        st.markdown("---")
+        
+        col1, col2, col3 = st.columns(3)
+        
+        with col1:
+            st.metric("Sugar", f"{nutrients.get('sugars_100g', 0):.1f}g", 
+                     delta="Low" if nutrients.get('sugars_100g', 0) < 5 else "High",
+                     delta_color="normal" if nutrients.get('sugars_100g', 0) < 5 else "inverse")
+        
+        with col2:
+            st.metric("Fat", f"{nutrients.get('fat_100g', 0):.1f}g",
+                     delta="Low" if nutrients.get('fat_100g', 0) < 10 else "High",
+                     delta_color="normal" if nutrients.get('fat_100g', 0) < 10 else "inverse")
+        
+        with col3:
+            st.metric("Salt", f"{nutrients.get('salt_100g', 0):.2f}g",
+                     delta="Low" if nutrients.get('salt_100g', 0) < 0.3 else "High",
+                     delta_color="normal" if nutrients.get('salt_100g', 0) < 0.3 else "inverse")
+        
+        fig = go.Figure(go.Indicator(
+            mode="gauge+number",
+            value=score,
+            domain={'x': [0, 1], 'y': [0, 1]},
+            title={'text': "Health Score", 'font': {'size': 24}},
+            gauge={
+                'axis': {'range': [None, 100], 'tickwidth': 1, 'tickcolor': "darkblue"},
+                'bar': {'color': color},
+                'bgcolor': "white",
+                'borderwidth': 2,
+                'bordercolor': "gray",
+                'steps': [
+                    {'range': [0, 20], 'color': '#fee'},
+                    {'range': [20, 40], 'color': '#fffbeb'},
+                    {'range': [40, 60], 'color': '#fffdf0'},
+                    {'range': [60, 80], 'color': '#f0fdf4'},
+                    {'range': [80, 100], 'color': '#e8f5e9'}
+                ],
+                'threshold': {
+                    'line': {'color': "red", 'width': 4},
+                    'thickness': 0.75,
+                    'value': 90
+                }
+            }
+        ))
+        
+        fig.update_layout(height=300)
+        st.plotly_chart(fig, use_container_width=True)
+    
+    @staticmethod
+    def render_additive_analysis(additives_list, analyzer):
+        st.markdown("### 🔬 Additive Risk Analysis")
+        
+        if not additives_list:
+            st.markdown("<div class='alert-success'>", unsafe_allow_html=True)
+            st.markdown("✅ **No additives detected**")
+            st.markdown("</div>", unsafe_allow_html=True)
+            return
+        
+        results = analyzer.analyze(additives_list)
+        
+        high_risk = [r for r in results if r['risk_level'] == 'High']
+        
+        if high_risk:
+            st.markdown("<div class='alert-danger'>", unsafe_allow_html=True)
+            st.markdown(f"⚠️ **{len(high_risk)} High Risk Additives Found**")
+            st.markdown("</div>", unsafe_allow_html=True)
+        
+        for result in results:
+            if result['risk_level'] == 'High':
+                box_class = 'alert-danger'
+                emoji = '🔴'
+            elif result['risk_level'] == 'Medium':
+                box_class = 'alert-warning'
+                emoji = '🟡'
+            else:
+                box_class = 'alert-success'
+                emoji = '🟢'
+            
+            st.markdown(f"<div class='{box_class}'>", unsafe_allow_html=True)
+            st.markdown(f"{emoji} **{result['code']} - {result['name']}**")
+            st.markdown(f"**Risk Level:** {result['risk_level']}")
+            
+            if result['banned_countries']:
+                st.markdown(f"**Banned in:** {', '.join(result['banned_countries'])}")
+            
+            if result['health_effects']:
+                st.markdown(f"**Health Effects:** {', '.join(result['health_effects'])}")
+            
+            st.markdown("</div>", unsafe_allow_html=True)
+    
+    @staticmethod
+    def render_ai_analysis(product, analyzer):
+        st.markdown("### 🤖 AI Health Analysis")
+        
+        with st.spinner("🔬 Analyzing product with AI..."):
+            analysis = analyzer.analyze_health(
+                product.get('name', ''),
+                product.get('ingredients', ''),
+                str(product.get('nutrients', {})),
+                product.get('additives', [])
+            )
+        
+        st.markdown("<div class='alert-success'>", unsafe_allow_html=True)
+        st.markdown(analysis)
+        st.markdown("</div>", unsafe_allow_html=True)
+    
+    @staticmethod
+    def render_chatbot(product, analyzer):
+        st.markdown("### 💬 Ask AI About This Product")
+        
+        if 'chat_history' not in st.session_state:
+            st.session_state.chat_history = []
+        
+        st.markdown("**Quick Questions:**")
+        
+        col1, col2 = st.columns(2)
+        
+        questions = [
+            "Is this product safe for daily consumption?",
+            "Is it suitable for children?",
+            "Can diabetics consume this?",
+            "Are there healthier alternatives?"
+        ]
+        
+        for i, q in enumerate(questions):
+            with col1 if i % 2 == 0 else col2:
+                if st.button(q, key=f"quick_{i}"):
+                    with st.spinner("🤔 Thinking..."):
+                        answer = analyzer.chat(q, product)
+                    st.session_state.chat_history.append({"question": q, "answer": answer})
+                    st.rerun()
+        
+        st.markdown("---")
+        
+        for chat in st.session_state.chat_history[-5:]:
+            st.markdown(f"<div class='chat-message user-message'>", unsafe_allow_html=True)
+            st.markdown(f"**You:** {chat['question']}")
+            st.markdown("</div>", unsafe_allow_html=True)
+            
+            st.markdown(f"<div class='chat-message ai-message'>", unsafe_allow_html=True)
+            st.markdown(f"**AI:** {chat['answer']}")
+            st.markdown("</div>", unsafe_allow_html=True)
+        
+        user_question = st.text_input("Ask your own question:", key="custom_question")
+        
+        if st.button("Send Question", type="primary"):
+            if user_question:
+                with st.spinner("🤔 Thinking..."):
+                    answer = analyzer.chat(user_question, product)
+                st.session_state.chat_history.append({"question": user_question, "answer": answer})
+                st.rerun()
 
-        # Try to extract from AI response
-        patterns = {
-            "calories_per_serving": r"calories[^:]*:?\s*(\d+(?:\.\d+)?)",
-            "sugar_content_g": r"sugar[^:]*:?\s*(\d+(?:\.\d+)?)",
-            "saturated_fat_g": r"saturated[^:]*:?\s*(\d+(?:\.\d+)?)",
-            "sodium_mg": r"sodium[^:]*:?\s*(\d+(?:\.\d+)?)",
-            "protein_g": r"protein[^:]*:?\s*(\d+(?:\.\d+)?)",
-            "fiber_g": r"fiber[^:]*:?\s*(\d+(?:\.\d+)?)",
-            "additive_count": r"additive[^:]*:?\s*(\d+)"
-        }
+# ============================================================================
+# MAIN APPLICATION
+# ============================================================================
 
-        for metric, pattern in patterns.items():
-            match = re.search(pattern, text, re.IGNORECASE)
-            if match:
-                try:
-                    metrics[metric] = float(match.group(1))
-                except:
-                    pass
-
-        # Try to fill missing values from product details
-        if product_details and "nutriments" in product_details:
-            nutrients = product_details["nutriments"]
-
-            if metrics["calories_per_serving"] is None and "energy-kcal_serving" in nutrients:
-                metrics["calories_per_serving"] = nutrients["energy-kcal_serving"]
-
-            if metrics["sugar_content_g"] is None and "sugars_100g" in nutrients:
-                metrics["sugar_content_g"] = nutrients["sugars_100g"]
-
-            if metrics["saturated_fat_g"] is None and "saturated-fat_100g" in nutrients:
-                metrics["saturated_fat_g"] = nutrients["saturated-fat_100g"]
-
-            if metrics["sodium_mg"] is None and "sodium_100g" in nutrients:
-                metrics["sodium_mg"] = nutrients["sodium_100g"] * 1000  # Convert g to mg
-
-            if metrics["protein_g"] is None and "proteins_100g" in nutrients:
-                metrics["protein_g"] = nutrients["proteins_100g"]
-
-            if metrics["fiber_g"] is None and "fiber_100g" in nutrients:
-                metrics["fiber_g"] = nutrients["fiber_100g"]
-
-        if metrics["additive_count"] is None and "additives_tags" in product_details:
-            metrics["additive_count"] = len(product_details["additives_tags"])
-
-        return metrics
-
-
-def get_gemini_response(question, product_name, product_details):
-    context = f"Product Name: {product_name}\n"
-    if product_details:
-        context += f"Product Details: {product_details}\n"
-
-    prompt = f"{context}: User: {question}\nAI:"
-
-    try:
-        model = genai.GenerativeModel("gemini-2.5-flash")
-        response = model.generate_content(prompt)
-        return response.text.strip() if response else "I'm sorry, I couldn't generate a response."
-    except Exception as e:
-        return f"Error: {str(e)}"
-
-    # Add this function to handle chat interactions
-def chat_session(product_data):
-    if 'chat_history' not in st.session_state:
-        st.session_state.chat_history = []
-
-    product_name = product_data["product_name"]
-    product_details = product_data["details"]
-
-    st.header("Chat with Product Analyzer")
-
-    # Display chat history
-    for chat in st.session_state.chat_history:
-        st.write(f"**User   :** {chat['user']}")
-        st.write(f"**AI:** {chat['ai']}")
-
-    # User input for questions
-    user_question = st.text_input("Ask a question about the product:", key="user_input")
-
-    if st.button("Send"):
-        if user_question:
-            # Get response from Gemini API
-            ai_response = get_gemini_response(user_question, product_name, product_details)
-
-            # Store the chat in session state
-            st.session_state.chat_history.append({"user": user_question, "ai": ai_response})
-
-            # Clear the input field by resetting the text input widget
-            user_question = ""  # This line can be removed
-
-    # Suggested questions
-    st.subheader("Suggested Questions")
-    suggested_questions = [
-        "Are there any known side effects of this product?",
-        "Is this product compliant with local regulations?",
-        "What certifications does this product have (e.g., organic, non-GMO)?",
-        "How sustainable is the packaging of this product?",
-        "Are there any common complaints about this product?",
-        "Can you suggest healthier alternatives to this product?"
-    ]
-
-    for question in suggested_questions:
-        if st.button(question):
-            # Automatically send the suggested question
-            ai_response = get_gemini_response(question, product_name, product_details)
-            st.session_state.chat_history.append({"user": question, "ai": ai_response})
-
-
-# Main app layout and functions
 def main():
     load_css()
-    regulation_db = RegulationDatabase()
-    data_fetcher = DataFetcher()
+    
+    if 'product' not in st.session_state:
+        st.session_state.product = None
+    if 'history' not in st.session_state:
+        st.session_state.history = []
+    if 'scanned_barcode' not in st.session_state:
+        st.session_state.scanned_barcode = None
+    
+    off_fetcher = OpenFoodFactsFetcher()
+    usda_fetcher = USDAFetcher()
+    additive_analyzer = AdditiveAnalyzer()
+    health_scorer = HealthScorer()
     ai_analyzer = AIAnalyzer()
-
-    # Initialize session state
-    if 'product_data' not in st.session_state:
-        st.session_state.product_data = None
-    if 'active_tab' not in st.session_state:
-        st.session_state.active_tab = 0
-    if 'scan_history' not in st.session_state:
-        st.session_state.scan_history = []
-    if 'region' not in st.session_state:
-        st.session_state.region = None
-
-    # Sidebar for settings and history
+    ui_renderer = UIRenderer()
+    
+    st.markdown("<h1 class='main-title'>🔍 AI Food Product Analyzer</h1>", unsafe_allow_html=True)
+    st.markdown("<p class='subtitle'>Real-time barcode scanning • AI health analysis • Additive risk detection</p>", unsafe_allow_html=True)
+    
     with st.sidebar:
-        st.image("https://cdn-icons-png.flaticon.com/512/2921/2921788.png", width=100)
-        st.markdown("<h2 class='main-header'>Product Health & Safety Analyzer</h2>", unsafe_allow_html=True)
-
-        # Region selection
-        countries = sorted([country.name for country in pycountry.countries])
-        default_region = "United States"
-        region = st.selectbox("Select your region:", countries,
-                              index=countries.index(default_region) if default_region in countries else 0)
-        st.session_state.region = region
-
-        st.divider()
-
-        # Scan history
-        st.subheader("Scan History")
-        if not st.session_state.scan_history:
-            st.info("You haven't scanned any products yet.")
+        st.markdown("### 📜 Scan History")
+        
+        if st.session_state.history:
+            for idx, item in enumerate(st.session_state.history[:5]):
+                if st.button(f"{item.get('name', 'Unknown')[:25]}...", key=f"hist_{idx}", use_container_width=True):
+                    st.session_state.product = item
+                    st.rerun()
+            
+            if st.button("🗑️ Clear History", type="secondary", use_container_width=True):
+                st.session_state.history = []
+                st.rerun()
         else:
-            for idx, item in enumerate(st.session_state.scan_history[-5:]):  # Show last 5
-                col1, col2 = st.columns([1, 3])
-                with col1:
-                    if item["image_url"]:
-                        st.image(item["image_url"], width=50)
-                    else:
-                        st.markdown("📦")
-                with col2:
-                    st.write(f"{item['product_name']}")
-                    if st.button(f"View Details", key=f"history_{idx}"):
-                        st.session_state.product_data = item
-                        st.experimental_rerun()
-
-        # Clear history button
-        if st.session_state.scan_history:
-            if st.button("Clear History"):
-                st.session_state.scan_history = []
-                st.success("History cleared!")
-
-    # Main content
-    st.markdown("<h1 class='main-header'>Product Health & Safety Analyzer</h1>", unsafe_allow_html=True)
-    st.markdown("Scan barcodes or search for products to get detailed health, safety, and environmental information")
-
-    # Search tab
-    search_col1, search_col2 = st.columns([3, 1])
-    with search_col1:
-        barcode = st.text_input("Enter barcode or product name:", key="barcode_input")
-    with search_col2:
-        search_button = st.button("Search", use_container_width=True)
-
-    # Demo barcodes
-    st.markdown(
-        "<small>Try sample barcodes: 737628064502 (Kettle Chips), 041196910759 (Cheerios), or 076840100744 (Nature Valley)</small>",
-        unsafe_allow_html=True)
-
-    # Process search
-    if search_button and barcode:
-        with st.spinner("Searching for product..."):
-            # Check if input is a barcode (numeric)
-            if barcode.isdigit():
-                st.info(f"Searching for barcode: {barcode}")
-                product_name, brand_name, category, origin, details, image_url, allergens = data_fetcher.fetch_from_open_food_facts(
-                    barcode)
-
-                # If not found in OFF, try USDA
-                if not product_name:
-                    st.info("Not found in Open Food Facts, trying USDA database...")
-                    product_name, brand_name, category, origin, details, image_url, allergens = data_fetcher.fetch_from_usda(
-                        barcode)
-            else:
-                # Search by name
-                st.info(f"Searching for product name: {barcode}")
-                products = data_fetcher.search_products_by_name(barcode)
-
-                if products:
-                    # Display search results
-                    st.success(f"Found {len(products)} products matching '{barcode}'")
-
-                    for idx, product in enumerate(products[:5]):  # Limit to 5 results
-                        col1, col2, col3 = st.columns([1, 3, 1])
-                        with col1:
-                            if "image_url" in product and product["image_url"]:
-                                st.image(product["image_url"], width=80)
-                            else:
-                                st.markdown("📦")
-                        with col2:
-                            st.write(f"**{product.get('product_name', 'Unknown')}**")
-                            st.write(f"Brand: {product.get('brands', 'Unknown')}")
-                            st.write(f"Barcode: {product.get('code', 'Unknown')}")
-                        with col3:
-                            if st.button(f"Select", key=f"select_{idx}"):
-                                # Fetch full details with the barcode
-                                barcode = product.get('code', '')
-                                product_name, brand_name, category, origin, details, image_url, allergens = data_fetcher.fetch_from_open_food_facts(
-                                    barcode)
-                                if product_name:
-                                    # Create product data
-                                    product_data = {
-                                        "product_name": product_name,
-                                        "brand_name": brand_name,
-                                        "category": category,
-                                        "origin": origin,
-                                        "details": details,
-                                        "image_url": image_url,
-                                        "allergens": allergens,
-                                        "barcode": barcode
-                                    }
-                                    st.session_state.product_data = product_data
-
-                                    # Add to scan history
-                                    if product_data not in st.session_state.scan_history:
-                                        st.session_state.scan_history.append(product_data)
-
-                                    st.experimental_rerun()
-                    return
+            st.info("No scans yet")
+        
+        st.markdown("---")
+        st.markdown("### ℹ️ About")
+        st.caption("This app uses OpenFoodFacts API, USDA FoodData Central, and Google Gemini AI for comprehensive food analysis.")
+    
+    tab1, tab2 = st.tabs(["📷 Camera Scanner", "🔎 Manual Search"])
+    
+    with tab1:
+        ui_renderer.render_scanner()
+        
+        if st.session_state.scanned_barcode:
+            barcode = st.session_state.scanned_barcode
+            st.session_state.scanned_barcode = None
+            
+            with st.spinner(f"Fetching product data for {barcode}..."):
+                product = off_fetcher.fetch_product(barcode)
+                
+                if product:
+                    if not product.get('nutrients') or len(product.get('nutrients', {})) < 3:
+                        usda_nutrients = usda_fetcher.fetch_nutrition(product.get('name', ''))
+                        if usda_nutrients:
+                            product['nutrients'].update(usda_nutrients)
+                    
+                    st.session_state.product = product
+                    
+                    if product not in st.session_state.history:
+                        st.session_state.history.insert(0, product)
+                    
+                    st.rerun()
                 else:
-                    st.error(f"No products found matching '{barcode}'")
-                    return
-
-            if product_name:
-                # Create product data
-                product_data = {
-                    "product_name": product_name,
-                    "brand_name": brand_name,
-                    "category": category,
-                    "origin": origin,
-                    "details": details,
-                    "image_url": image_url,
-                    "allergens": allergens,
-                    "barcode": barcode
-                }
-                st.session_state.product_data = product_data
-
-                # Add to scan history
-                if product_data not in st.session_state.scan_history:
-                    st.session_state.scan_history.append(product_data)
-            else:
-                st.error(f"No product found with barcode {barcode}")
-                return
-
-    # Display product information if available
-    if st.session_state.product_data:
-        display_product_information(st.session_state.product_data, regulation_db, ai_analyzer)
-
-        chat_session(st.session_state.product_data)
-
-
-def display_product_information(product_data, regulation_db, ai_analyzer):
-    product_name = product_data["product_name"]
-    brand_name = product_data["brand_name"]
-    category = product_data["category"]
-    origin = product_data["origin"]
-    details = product_data["details"]
-    image_url = product_data["image_url"]
-    allergens = product_data["allergens"]
-    barcode = product_data.get("barcode", "Unknown")
-
-    # Check if ingredients are available
-    ingredients = details.get("ingredients", "Not available")
-
-    # Product header section
-    col1, col2 = st.columns([1, 3])
-    with col1:
-        if image_url:
-            st.image(image_url, width=200)
-        else:
-            st.image("https://cdn-icons-png.flaticon.com/512/1046/1046857.png", width=200)
-    with col2:
-        st.markdown(f"<h2 class='main-header'>{product_name}</h2>", unsafe_allow_html=True)
-        st.markdown(f"<h3 class='sub-header'>Brand: {brand_name}</h3>", unsafe_allow_html=True)
-        st.write(f"**Category:** {category}")
-        st.write(f"**Origin:** {origin}")
-        st.write(f"**Barcode:** {barcode}")
-
-    st.header("Safety & Certification Summary")
-
-
-    # Logic to determine safety and certification status
-    is_safe_for_children = "Yes"  # Placeholder logic; implement actual checks
-    fssai_certified = "Yes" if "FSSAI" in details.get("labels", "") else "No"
-    contains_allergens = "Yes" if allergens else "No"
-    banned_ingredients = regulation_db.check_against_banned_ingredients(ingredients)
-    recent_recalls = regulation_db.check_product_recalls(product_name, brand_name)
-    eco_score = details.get("ecoscore_grade", "Not available")
-    nutri_score = details.get("nutrition_grades", "Not available")
-    additives_count = len(details.get("additives_tags", []))
-    serving_size = details.get("serving_size", "Not specified")
-
-    # Check if the product contains banned ingredients
-    banned_ingredients_list = [item['ingredient'] for item in banned_ingredients]
-    banned_ingredients_text = ", ".join(banned_ingredients_list) if banned_ingredients_list else "None"
-
-    # Check if there are any recent recalls
-    has_recent_recalls = "Yes" if recent_recalls else "No"
-
-    # Prepare the summary data
-    safety_certifications = {
-        "Is it safe for children?": ("Yes", "✅"),
-        "FSSAI Certified": (fssai_certified, "✅" if fssai_certified == "Yes" else "❌"),
-        "Other Certifications": (details.get("labels", "None"), "📜"),
-        "Contains Allergens": (
-            ", ".join(allergens) if allergens else "No allergens declared", "⚠️" if allergens else "✅"),
-        "Banned Ingredients": (banned_ingredients_text, "🚫" if banned_ingredients_list else "✅"),
-        "Recent Recalls": (has_recent_recalls, "🚨" if has_recent_recalls == "Yes" else "✅"),
-        "Eco-Score": (eco_score, "🌱"),
-        "Nutri-Score": (nutri_score, "🍏"),
-        "Additives Count": (additives_count, "⚗️"),
-        "Serving Size": (serving_size, "🍽️")
-    }
-
-    for key, (value, icon) in safety_certifications.items():
-        st.write(f"{icon} **{key}:** {value}")
-    # Display the table
-
-    banned_products = regulation_db.check_banned_products(product_name)
-
-    if banned_products:
-        st.markdown("<div class='danger-box'>", unsafe_allow_html=True)
-        st.write("❌ This product has been banned or seized in the following countries:")
-        for banned_product in banned_products:
-            st.write(f"- **Product:** {banned_product['product']}")
-            st.write(f"  - **Banned in:** {', '.join(banned_product['banned_in'])}")
-            st.write(f"  - **Reason:** {banned_product['reason']}")
-            st.write(f"  - **Alternatives:** {', '.join(banned_product['alternatives'])}")
-        st.markdown("</div>", unsafe_allow_html=True)
-    else:
-        st.markdown("<div class='success-box'>", unsafe_allow_html=True)
-        st.write("✅ This product is not banned or seized in any countries.")
-        st.markdown("</div>", unsafe_allow_html=True)
-
-        # Check compliance with food packaging laws
-    compliance_status = regulation_db.check_food_packaging_compliance(ingredients, st.session_state.region)
-
-    if compliance_status["compliant"]:
-        st.markdown("<div class='success-box'>", unsafe_allow_html=True)
-        st.write("✅ This product complies with food packaging laws and regulations in your region.")
-        st.markdown("</div>", unsafe_allow_html=True)
-    else:
-        st.markdown("<div class='danger-box'>", unsafe_allow_html=True)
-        st.write("❌ This product may not comply with food packaging laws and regulations.")
-        st.write("Issues:")
-        for issue in compliance_status["issues"]:
-            st.write(f"- {issue}")
-        st.markdown("</div>", unsafe_allow_html=True)
-
-    # Banned ingredient check
-    banned_ingredients = regulation_db.check_against_banned_ingredients(ingredients)
-
-    if banned_ingredients:
-        st.markdown("<div class='danger-box'>", unsafe_allow_html=True)
-        st.markdown("## ⚠️ Regulatory Alerts")
-        st.markdown("This product contains ingredients banned or restricted in some regions:")
-        for item in banned_ingredients:
-            st.markdown(f"**{item['ingredient']}**")
-            st.markdown(f"* Banned in: {', '.join(item['banned_in'])}")
-            st.markdown(f"* Reason: {item['reason']}")
-            st.markdown(f"* Alternatives: {', '.join(item['alternatives'])}")
-        st.markdown("</div>", unsafe_allow_html=True)
-
-    # Product recall check
-    recalls = regulation_db.check_product_recalls(product_name, brand_name)
-    if recalls:
-        st.markdown("<div class='danger-box'>", unsafe_allow_html=True)
-        st.markdown("## 🚨 Recall Alerts")
-        st.markdown("This product may be affected by recent recalls:")
-        for recall in recalls:
-            st.markdown(f"**Date:** {recall['date']}")
-            st.markdown(f"**Reason:** {recall['reason']}")
-            st.markdown(f"**Regions affected:** {', '.join(recall['regions_affected'])}")
-            st.markdown(f"**Batch numbers:** {', '.join(recall['batch_numbers'])}")
-        st.markdown("</div>", unsafe_allow_html=True)
-
-    # Create tabs
-    tabs = st.tabs([
-        "📋 Product Details",
-        "❤️ Health Analysis",
-        "🌿 Environmental Impact",
-        "🚫 Allergens & Sensitivities",
-        "🔬 Certifications",
-        "🥗 Healthier Alternatives"
-    ])
-
-    # Product Details tab
-    with tabs[0]:
-        st.header("Product Details")
-
-        col1, col2 = st.columns(2)
+                    st.error("Product not found in database")
+    
+    with tab2:
+        col1, col2 = st.columns([4, 1])
+        
         with col1:
-            st.subheader("Ingredients")
-            if ingredients != "Not available":
-                st.markdown(f"<div class='highlight-box'>{ingredients}</div>", unsafe_allow_html=True)
-            else:
-                st.info("Ingredients information not available")
-
+            search_input = st.text_input("Enter barcode or product name", 
+                                        placeholder="e.g., 737628064502 or 'Coca Cola'",
+                                        key="search_input")
+        
         with col2:
-            st.subheader("Nutritional Information")
-            if "nutriments" in details and details["nutriments"]:
-                nutriments = details["nutriments"]
-                if "energy-kcal_100g" in nutriments:
-                    st.metric("Calories (per 100g)", f"{nutriments['energy-kcal_100g']:.1f} kcal")
-
-                metrics_to_display = [
-                    ("Fat", "fat_100g", "g"),
-                    ("Saturated Fat", "saturated-fat_100g", "g"),
-                    ("Carbohydrates", "carbohydrates_100g", "g"),
-                    ("Sugars", "sugars_100g", "g"),
-                    ("Fiber", "fiber_100g", "g"),
-                    ("Proteins", "proteins_100g", "g"),
-                    ("Salt", "salt_100g", "g"),
-                    ("Sodium", "sodium_100g", "mg", 1000)  # Convert to mg
-                ]
-
-                for label, key, unit, multiplier in [(*m, 1) if len(m) == 3 else m for m in metrics_to_display]:
-                    if key in nutriments and nutriments[key] is not None:
-                        value = nutriments[key] * multiplier
-                        st.write(f"**{label}:** {value:.1f} {unit}")
-            else:
-                st.info("Nutritional information not available")
-
-        # Additional product details
-        st.subheader("Additional Information")
-        col1, col2, col3 = st.columns(3)
-
-        with col1:
-            if "nutrition_grades" in details and details["nutrition_grades"]:
-                nutri_score = details["nutrition_grades"].upper()
-                score_color = {
-                    'A': 'success-box',
-                    'B': 'success-box',
-                    'C': 'warning-box',
-                    'D': 'warning-box',
-                    'E': 'danger-box'
-                }.get(nutri_score, 'highlight-box')
-
-                st.markdown(f"<div class='{score_color}'>", unsafe_allow_html=True)
-                st.metric("Nutri-Score", nutri_score)
-                st.markdown("</div>", unsafe_allow_html=True)
-
-        with col2:
-            if "nova_group" in details and details["nova_group"]:
-                nova_group = details["nova_group"]
-                nova_color = {
-                    1: 'success-box',
-                    2: 'success-box',
-                    3: 'warning-box',
-                    4: 'danger-box'
-                }.get(nova_group, 'highlight-box')
-
-                st.markdown(f"<div class='{nova_color}'>", unsafe_allow_html=True)
-                st.metric("NOVA Group", nova_group,
-                          help="NOVA classification of food processing (1: Unprocessed, 4: Ultra-processed)")
-                st.markdown("</div>", unsafe_allow_html=True)
-
-        with col3:
-            if "ecoscore_grade" in details and details["ecoscore_grade"]:
-                ecoscore = details["ecoscore_grade"].upper()
-                eco_color = {
-                    'A': 'success-box',
-                    'B': 'success-box',
-                    'C': 'warning-box',
-                    'D': 'warning-box',
-                    'E': 'danger-box'
-                }.get(ecoscore, 'highlight-box')
-
-                st.markdown(f"<div class='{eco_color}'>", unsafe_allow_html=True)
-                st.metric("Eco-Score", ecoscore)
-                st.markdown("</div>", unsafe_allow_html=True)
-
-        # Additives
-        if "additives_tags" in details and details["additives_tags"]:
-            st.subheader("Additives")
-            st.markdown(f"<div class='highlight-box'>", unsafe_allow_html=True)
-            st.write(", ".join(details["additives_tags"]))
-            st.markdown("</div>", unsafe_allow_html=True)
-
-            additives_count = len(details["additives_tags"])
-            if additives_count > 5:
-                st.warning(f"This product contains {additives_count} additives, which is considered high.")
-
-    # Health Analysis tab
-    with tabs[1]:
-        st.header("Health Analysis")
-
-        # Display loading animation while analyzing
-        with st.spinner("Analyzing health factors..."):
-            health_analysis, health_rating, nutrition_metrics = ai_analyzer.analyze_product_health(
-                product_name, brand_name, category, details
-            )
-
-        # Display health rating and analysis
-        col1, col2, col3 = st.columns([1, 1, 1])
-        with col1:
-            health_color = ""
-            if health_rating >= 7:
-                health_color = "success-box"
-            elif health_rating >= 4:
-                health_color = "warning-box"
-            else:
-                health_color = "danger-box"
-
-            st.markdown(f"<div class='{health_color}'>", unsafe_allow_html=True)
-            st.metric("Health Rating", f"{health_rating:.1f}/10")
-            st.markdown("</div>", unsafe_allow_html=True)
-
-        # Display nutrition metrics
-        if nutrition_metrics:
-            metrics_to_display = [
-                ("Calories/Serving", "calories_per_serving", "kcal"),
-                ("Sugar", "sugar_content_g", "g"),
-                ("Sat. Fat", "saturated_fat_g", "g"),
-                ("Protein", "protein_g", "g")
-            ]
-
-            metric_cols = st.columns(len(metrics_to_display))
-            for i, (label, key, unit) in enumerate(metrics_to_display):
-                with metric_cols[i]:
-                    if nutrition_metrics.get(key) is not None:
-                        st.markdown("<div class='metric-card'>", unsafe_allow_html=True)
-                        st.markdown(f"<div class='metric-value'>{nutrition_metrics[key]:.1f} {unit}</div>",
-                                    unsafe_allow_html=True)
-                        st.markdown(f"<div class='metric-label'>{label}</div>", unsafe_allow_html=True)
-                        st.markdown("</div>", unsafe_allow_html=True)
-
-        # Display full analysis
-        st.markdown(health_analysis)
-
-        # Health visualization
-        if nutrition_metrics:
-            st.subheader("Nutrition Analysis")
-
-            # Create a nutrition radar chart if we have enough metrics
-            valid_metrics = {k: v for k, v in nutrition_metrics.items() if v is not None}
-            if len(valid_metrics) >= 3:
-                # Define reference values for comparison
-                reference = {
-                    "calories_per_serving": 250,  # Moderate calorie content
-                    "sugar_content_g": 25,  # WHO recommendation (max)
-                    "saturated_fat_g": 20,  # Recommended daily limit
-                    "sodium_mg": 2300,  # Recommended daily limit
-                    "protein_g": 50,  # Recommended daily intake
-                    "fiber_g": 25,  # Recommended daily intake
-                    "additive_count": 5  # Moderate number of additives
-                }
-
-                # Prepare data for radar chart
-                radar_metrics = ["calories_per_serving", "sugar_content_g", "saturated_fat_g",
-                                 "sodium_mg", "protein_g", "fiber_g"]
-
-                # Filter metrics that are available
-                available_metrics = [m for m in radar_metrics if nutrition_metrics.get(m) is not None]
-
-                if len(available_metrics) >= 3:  # Need at least 3 metrics for a meaningful radar chart
-                    # Calculate percentages relative to reference values
-                    percentages = []
-                    labels = []
-
-                    for metric in available_metrics:
-                        value = nutrition_metrics[metric]
-                        ref = reference[metric]
-
-                        # For nutrients where higher is better
-                        if metric in ["protein_g", "fiber_g"]:
-                            percentage = min(100, (value / ref) * 100)  # Cap at 100%
-                        else:  # For nutrients where lower is better
-                            percentage = max(0, 100 - ((value / ref) * 100))  # Min 0%, lower is worse
-
-                        percentages.append(percentage)
-                        # Format label
-                        label = metric.replace("_", " ").replace("content", "").replace("per serving", "")
-                        label = " ".join(word.capitalize() for word in label.split())
-                        labels.append(label)
-
-                    # Create radar chart
-                    fig = go.Figure()
-
-                    fig.add_trace(go.Scatterpolar(
-                        r=percentages,
-                        theta=labels,
-                        fill='toself',
-                        name='Product',
-                        line_color='#1E88E5'
-                    ))
-
-                    fig.update_layout(
-                        polar=dict(
-                            radialaxis=dict(
-                                visible=True,
-                                range=[0, 100]
-                            )
-                        ),
-                        showlegend=False,
-                        title="Nutritional Quality (Higher % is Better)"
-                    )
-
-                    st.plotly_chart(fig, use_container_width=True)
-
-            # Create a horizontal bar chart for additives count
-            if nutrition_metrics.get("additive_count") is not None:
-                additive_count = nutrition_metrics["additive_count"]
-                fig = go.Figure()
-
-                # Define thresholds
-                thresholds = [
-                    {"value": 0, "color": "#4CAF50", "label": "None (Best)"},
-                    {"value": 3, "color": "#8BC34A", "label": "Low"},
-                    {"value": 5, "color": "#FFEB3B", "label": "Moderate"},
-                    {"value": 8, "color": "#FF9800", "label": "High"},
-                    {"value": 10, "color": "#F44336", "label": "Very High (Concern)"}
-                ]
-
-                # Find the right color based on the count
-                color = "#F44336"  # Default to red (worst)
-                for threshold in reversed(thresholds):
-                    if additive_count >= threshold["value"]:
-                        color = threshold["color"]
-                        break
-
-                fig.add_trace(go.Bar(
-                    x=[additive_count],
-                    y=["Additives"],
-                    orientation='h',
-                    marker_color=color,
-                    text=[f"{additive_count}"],
-                    textposition='outside'
-                ))
-
-                # Add reference lines and zones
-                for i in range(len(thresholds) - 1):
-                    fig.add_shape(
-                        type="line",
-                        x0=thresholds[i + 1]["value"],
-                        y0=-0.4,
-                        x1=thresholds[i + 1]["value"],
-                        y1=0.4,
-                        line=dict(color="gray", width=1, dash="dot")
-                    )
-
-                fig.update_layout(
-                    title="Additives Count",
-                    xaxis=dict(
-                        title="Number of Additives",
-                        range=[0, max(15, additive_count + 2)]
-                    ),
-                    yaxis=dict(showticklabels=False),
-                    height=200,
-                    margin=dict(l=20, r=20, t=40, b=20)
-                )
-
-                # Add annotations for thresholds
-                annotations = []
-                for threshold in thresholds:
-                    annotations.append(dict(
-                        x=threshold["value"],
-                        y=0.5,
-                        xref="x",
-                        yref="y",
-                        text=threshold["label"],
-                        showarrow=False,
-                        font=dict(size=10),
-                        textangle=-90,
-                        xanchor="center",
-                        yanchor="bottom"
-                    ))
-
-                fig.update_layout(annotations=annotations)
-                st.plotly_chart(fig, use_container_width=True)
-
-    # Environmental Impact tab
-    with tabs[2]:
-        st.header("Environmental Impact Analysis")
-
-        with st.spinner("Analyzing environmental impact..."):
-            env_analysis, env_rating = ai_analyzer.analyze_environmental_impact(
-                product_name, brand_name, details
-            )
-
-        # Display environmental rating
-        col1, col2 = st.columns([1, 3])
-        with col1:
-            env_color = ""
-            if env_rating >= 7:
-                env_color = "success-box"
-            elif env_rating >= 4:
-                env_color = "warning-box"
-            else:
-                env_color = "danger-box"
-
-            st.markdown(f"<div class='{env_color}'>", unsafe_allow_html=True)
-            st.metric("Environmental Impact Score", f"{env_rating:.1f}/10")
-            st.markdown("</div>", unsafe_allow_html=True)
-
-        # Display packaging info if available
-        if "packaging" in details and details["packaging"] != "Not specified":
-            st.subheader("Packaging")
-            st.info(details["packaging"])
-
-        # Display full environmental analysis
-        st.markdown(env_analysis)
-
-    # Allergens tab
-    # Allergens tab
-    with tabs[3]:
-        st.header("Allergens & Sensitivities")
-
-        # List known allergens
+            search_btn = st.button("Search", type="primary", use_container_width=True)
+        
+        st.caption("💡 Try: 737628064502 (Kettle Chips) | 041196910759 (Cheerios) | 3017620422003 (Nutella)")
+        
+        if search_btn and search_input:
+            with st.spinner("Searching..."):
+                if search_input.isdigit():
+                    product = off_fetcher.fetch_product(search_input)
+                    
+                    if product:
+                        if not product.get('nutrients') or len(product.get('nutrients', {})) < 3:
+                            usda_nutrients = usda_fetcher.fetch_nutrition(product.get('name', ''))
+                            if usda_nutrients:
+                                product['nutrients'].update(usda_nutrients)
+                        
+                        st.session_state.product = product
+                        
+                        if product not in st.session_state.history:
+                            st.session_state.history.insert(0, product)
+                        
+                        st.rerun()
+                    else:
+                        st.error("Product not found")
+                else:
+                    results = off_fetcher.search_by_name(search_input)
+                    
+                    if results:
+                        st.success(f"Found {len(results)} products")
+                        
+                        for idx, item in enumerate(results):
+                            col1, col2, col3 = st.columns([1, 5, 1])
+                            
+                            with col1:
+                                if item.get("image_url"):
+                                    st.image(item["image_url"], width=60)
+                                else:
+                                    st.markdown("📦")
+                            
+                            with col2:
+                                st.markdown(f"**{item.get('product_name', 'Unknown')}**")
+                                st.caption(f"{item.get('brands', 'Unknown')} • {item.get('code', 'N/A')}")
+                            
+                            with col3:
+                                if st.button("Select", key=f"sel_{idx}"):
+                                    product = off_fetcher.fetch_product(item.get('code', ''))
+                                    
+                                    if product:
+                                        if not product.get('nutrients') or len(product.get('nutrients', {})) < 3:
+                                            usda_nutrients = usda_fetcher.fetch_nutrition(product.get('name', ''))
+                                            if usda_nutrients:
+                                                product['nutrients'].update(usda_nutrients)
+                                        
+                                        st.session_state.product = product
+                                        
+                                        if product not in st.session_state.history:
+                                            st.session_state.history.insert(0, product)
+                                        
+                                        st.rerun()
+                    else:
+                        st.error("No products found")
+    
+    if st.session_state.product:
+        st.markdown("---")
+        
+        product = st.session_state.product
+        
+        ui_renderer.render_product_header(product)
+        
+        allergens = product.get('allergens', [])
         if allergens:
-            st.markdown("<div class='danger-box'>", unsafe_allow_html=True)
-            st.subheader("⚠️ Contains the following allergens:")
-            for allergen in allergens:
-                st.write(f"- {allergen.capitalize()}")
+            st.markdown("<div class='alert-warning'>", unsafe_allow_html=True)
+            st.markdown(f"⚠️ **Contains Allergens:** {', '.join(allergens)}")
             st.markdown("</div>", unsafe_allow_html=True)
-        else:
-            st.markdown("<div class='success-box'>", unsafe_allow_html=True)
-            st.subheader("✅ No allergens declared")
-            st.write("However, always check the packaging for the most up-to-date information.")
-            st.markdown("</div>", unsafe_allow_html=True)
-
-        # AI allergen analysis
-        with st.spinner("Analyzing potential allergen risks..."):
-            allergen_analysis = ai_allergen_analysis = ai_analyzer.analyze_allergen_risks(
-                product_name, ingredients, allergens, ingredients
-            )
-
-        st.markdown(allergen_analysis)
-
-    # Display potential cross-contamination warnings
-    if "traces" in details and details["traces"]:
-        st.markdown("<div class='warning-box'>", unsafe_allow_html=True)
-        st.subheader("⚠️ May contain traces of:")
-        traces = details["traces"].split(",")
-        for trace in traces:
-            st.write(f"- {trace.strip().capitalize()}")
-        st.markdown("</div>", unsafe_allow_html=True)
-
-    # Certifications tab
-    with tabs[4]:
-        st.header("Certifications & Standards")
-
-        # Extract certifications from the product details
-        certifications = []
-        if "labels" in details and details["labels"]:
-            certifications = details["labels"].split(",")
-
-        if certifications:
-            st.subheader("Product Certifications")
-            for cert in certifications:
-                st.write(f"- {cert.strip()}")
-        else:
-            st.info("No certification information available for this product.")
-
-        # Display regulatory compliance based on region
-        st.subheader(f"Regulatory Compliance ({st.session_state.region})")
-
-        # Check compliance status
-        compliance_status = regulation_db.check_compliance(ingredients, st.session_state.region)
-
-        if compliance_status["compliant"]:
-            st.markdown("<div class='success-box'>", unsafe_allow_html=True)
-            st.write("✅ This product appears to comply with local regulations")
-            st.markdown("</div>", unsafe_allow_html=True)
-        else:
-            st.markdown("<div class='danger-box'>", unsafe_allow_html=True)
-            st.write("❌ This product may not comply with local regulations")
-            st.write("Issues:")
-            for issue in compliance_status["issues"]:
-                st.write(f"- {issue}")
-            st.markdown("</div>", unsafe_allow_html=True)
-
-    # Healthier Alternatives tab
-    with tabs[5]:
-        st.header("Healthier Alternatives")
-
-        with st.spinner("Generating healthier alternatives..."):
-            healthier_alternatives = ai_analyzer.generate_healthier_recipes(
-                product_name, category, ingredients
-            )
-
-        st.markdown(healthier_alternatives)
-
-        # Additional recommendations based on category
-        st.subheader("Similar Products (Higher Health Rating)")
-        st.info("This feature is coming soon. We'll recommend healthier commercial alternatives to this product.")
-
-
-def load_css():
-    st.markdown("""
-    <style>
-    .main-header {
-        color: #059669;
-        font-weight: 600;
-    }
-
-    .sub-header {
-        color: #424242;
-        font-weight: 400;
-    }
-
-    .highlight-box {
-        background-color: #f5f5f5;
-        padding: 10px;
-        border-radius: 5px;
-        margin-bottom: 10px;
-    }
-
-    .success-box {
-        background-color: #E8F5E9;
-        padding: 10px;
-        border-radius: 5px;
-        border-left: 5px solid #4CAF50;
-        margin-bottom: 10px;
-    }
-
-    .warning-box {
-        background-color: #FFF8E1;
-        padding: 10px;
-        border-radius: 5px;
-        border-left: 5px solid #FFC107;
-        margin-bottom: 10px;
-    }
-
-    .danger-box {
-        background-color: #FFEBEE;
-        padding: 10px;
-        border-radius: 5px;
-        border-left: 5px solid #F44336;
-        margin-bottom: 10px;
-    }
-
-    .metric-card {
-        background-color: #f5f5f5;
-        padding: 10px;
-        border-radius: 5px;
-        text-align: center;
-        margin-bottom: 10px;
-    }
-
-    .metric-value {
-        font-size: 24px;
-        font-weight: 600;
-        color: #1E88E5;
-    }
-
-    .metric-label {
-        font-size: 14px;
-        color: #616161;
-    }
-    </style>
-    """, unsafe_allow_html=True)
-
-
-def run_barcode_scanner():
-    """Entry point for calling from main.py - no page config conflict"""
-    main()
-
+        
+        tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+            "📋 Ingredients",
+            "🥗 Nutrition",
+            "❤️ Health Score",
+            "🔬 Additives",
+            "🤖 AI Analysis",
+            "💬 Chatbot"
+        ])
+        
+        with tab1:
+            ui_renderer.render_ingredients(product)
+        
+        with tab2:
+            ui_renderer.render_nutrient_table(product.get('nutrients', {}))
+        
+        with tab3:
+            ui_renderer.render_health_score(product.get('nutrients', {}), health_scorer)
+        
+        with tab4:
+            ui_renderer.render_additive_analysis(product.get('additives', []), additive_analyzer)
+        
+        with tab5:
+            ui_renderer.render_ai_analysis(product, ai_analyzer)
+        
+        with tab6:
+            ui_renderer.render_chatbot(product, ai_analyzer)
 
 if __name__ == "__main__":
     main()
