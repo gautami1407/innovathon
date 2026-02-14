@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+ENV/
+env/
+
+# Logs
+*.log
+app.log
+nutrichat.log
+
+# Cache
+.product_checker_cache/
+*.cache
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Git
+.git/
+.gitignore
+
+# Documentation (keep README)
+ARCHITECTURE.md
+CONVERSION_SUMMARY.md
+DEPLOYMENT.md
+DIAGRAMS.md
+INDEX.md
+QUICKSTART.md
+SUMMARY.md
+TROUBLESHOOTING.md
+
+# Large files
+*.zip
+final.zip
